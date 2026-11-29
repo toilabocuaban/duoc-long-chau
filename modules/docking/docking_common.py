@@ -27,7 +27,8 @@ def load_config(path=DEFAULT_CONFIG, overrides=None):
     if shift <= 0 or trucks <= 0:
         raise ValueError('cycle_duration_s and inbound_trucks_per_day must be > 0')
     if not c.get('inbound_truck_interval_s'):
-        c['inbound_truck_interval_s'] = shift / trucks          # even arrivals over the whole shift
+        # even arrivals over [0, shift - last_order_before_end_s] so the last trucks can still be finished within the shift
+        c['inbound_truck_interval_s'] = (shift - float(c.get('last_order_before_end_s') or 0)) / trucks
     module['inbound_truck_interval_s'] = c['inbound_truck_interval_s']
     for key, slots in (('even_buffer_count', 'inbound_pickup_slots'), ('odd_buffer_count', 'loose_pallet_spots')):
         n = int(c[key])

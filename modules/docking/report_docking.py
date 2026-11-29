@@ -10,7 +10,7 @@ from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.styles import Alignment, Font
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from report_common import OK, BAD, WRAP, Sheet, hms as _hms  # noqa: E402
+from report_common import save_workbook, OK, BAD, WRAP, Sheet, hms as _hms  # noqa: E402
 
 
 def dest_text(r, dest):
@@ -81,9 +81,9 @@ def export(r, out_dir):
     _assumptions(wb.create_sheet('Gia_Dinh_Gioi_Han'), r)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     path = out_dir / f'Bao_Cao_Docking_{stamp}.xlsx'
-    wb.save(path)
+    save_workbook(wb, path)
     try:
-        wb.save(out_dir / 'Bao_Cao_Docking_Moi_Nhat.xlsx')
+        save_workbook(wb, out_dir / 'Bao_Cao_Docking_Moi_Nhat.xlsx')
     except PermissionError:
         print('Cảnh báo: Bao_Cao_Docking_Moi_Nhat.xlsx đang mở trong Excel nên chưa cập nhật; xem file có dấu thời gian.', flush=True)
     return path
@@ -107,8 +107,8 @@ def _overview(ws, r):
     for row in [
         ('Thời gian', 'Số ca mô phỏng', days, 'ca', '1 ca/ngày, các ca chạy nối tiếp'),
         ('Thời gian', 'Thời gian vận hành 1 ca', shift_h, 'giờ', ''),
-        ('Đầu vào', 'Số xe tải / ca', p['inbound_trucks_per_day'], 'xe', 'Xe đến đều trong suốt ca'),
-        ('Đầu vào', 'Khoảng cách giữa 2 xe', interval, 'giây', f"= {shift_h:g} giờ / {p['inbound_trucks_per_day']} xe = {interval / 60:.1f} phút"),
+        ('Đầu vào', 'Số xe tải / ca', p['inbound_trucks_per_day'], 'xe', f"Xe đến đều, dừng nhận {float(p.get('last_order_before_end_s') or 0) / 60:.0f} phút trước khi hết ca"),
+        ('Đầu vào', 'Khoảng cách giữa 2 xe', interval, 'giây', f"Bằng {shift_h:g} giờ / {p['inbound_trucks_per_day']} xe = {interval / 60:.1f} phút"),
         ('Đầu vào', 'Số thùng / xe', p['inbound_cartons_per_truck'], 'thùng', 'Mỗi xe có cả hàng chẵn và lẻ'),
         ('Đầu vào', 'Pallet chẵn / ca', p['warehouse_inbound_target'], 'pallet', 'Đi buffer nhập kho tự động'),
         ('Đầu vào', 'Pallet lẻ > 10 thùng/SKU / ca', p['warehouse_inbound_odd_gt10_target'], 'pallet',

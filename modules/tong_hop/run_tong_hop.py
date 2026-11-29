@@ -65,31 +65,37 @@ def load_inputs(overrides=None):
     c['warehouse_inbound_odd_target'] = int(dk['warehouse_inbound_odd_gt10_target']) + int(dk['warehouse_inbound_odd_lt10_target'])
     c.update({'warehouse_outbound_target': int(kh['outbound_full_per_shift']), 'z05_partial_return_every': int(kh['partial_every']),
               'z05_partial_unpack_cartons': int(kh['z05_partial_unpack_cartons']), 'z05_cartons_per_pallet': int(kh['z05_cartons_per_pallet']),
-              'initial_outbound_pallets': int(kh['initial_stock_pallets']), 'outbound_schedule': 'even'})
+              'initial_outbound_pallets': int(kh['initial_stock_pallets']), 'outbound_schedule': 'even',
+              'last_order_before_end_s': float(kh.get('last_order_before_end_s') or 0)})
     c.update({k: kh[k] for k in ('agv_speed', 'shuttle_speed', 'lift_speed', 'shuttle_positioning_s', 'shuttle_turn_s', 'shuttle_lift_s',
                                  'lift_settle_s', 'conveyor_speed') if k in kh})
-    c.update({k: so[k] for k in ('loose_unpack_s_range', 'carton_conveyor_speed', 'carton_belt_pitch_m', 'odd_return_ratio',
-                                 'odd_return_cartons_per_pallet')})
+    c.update({k: so[k] for k in ('loose_unpack_s_range', 'carton_conveyor_speed', 'carton_belt_pitch_m')})
     c.update({k: vc[k] for k in ('u1_open_carton_s', 'u1_pick_box_s', 'u2_open_carton_s', 'u2_pick_box_s', 'p1_pick_box_s',
-                                 'p1_cartons_per_station_per_shift', 'u1_agv_speed', 'u2_agv_speed', 'p1_agv_speed', 'z05_walk_speed',
-                                 'odd_return_stack_carton_s')})
+                                 'p1_cartons_per_station_per_shift', 'u1_agv_speed', 'u2_agv_speed', 'p1_agv_speed', 'z05_walk_speed')})
     return mods, dk, c
 
 
-def load_controller(c, mods, days, step_dt, seed, out=OUT):
-    sys.argv = ['controller.py', '--fast', '--no-gz', '--continuous', '--step-dt', str(float(step_dt)),
-                '--duration', str(float(days) * float(c['cycle_duration_s']))]
+def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
+    """view_speed: drive the 3D scene tong_hop.sdf open in Gazebo in real time x view_speed (run-tong_hop.sh view)."""
+    dur = str(float(days) * float(c['cycle_duration_s']))
+    if view_speed:
+        sys.argv = ['controller.py', '--continuous', '--duration', dur]
+    else:
+        sys.argv = ['controller.py', '--fast', '--no-gz', '--continuous', '--step-dt', str(float(step_dt)), '--duration', dur]
     with redirect_stdout(io.StringIO()):
         import controller as K
     K.C.update(c)
+    if view_speed:
+        import view_common
+        K.C['speed_multiplier'] = float(view_speed)
+        # The scene shows one floor of the 4-floor building in full: send only the poses of models that exist in it.
+        view_common.install_flush_filter(K)
     # Constants controller.py derives from config.json at import time.
     K.apply_gt10_destination()
     K.OUTBOUND_TARGET = int(c['warehouse_outbound_target'])
     K.TRUCK_MODE = True
     K.Z05_PARTIAL_EVERY = int(c['z05_partial_return_every'])
     K.Z05_PARTIAL_CARTONS = int(c['z05_partial_unpack_cartons'])
-    K.ODD_RETURN_RATIO = max(0.0, min(1.0, float(c['odd_return_ratio'])))
-    K.ODD_RETURN_PER = max(1, int(c['odd_return_cartons_per_pallet']))
     kh, vc = mods['kho'], mods['van_chuyen']
     K.SHUTTLE_CONT_S = float(kh['shuttle_continuous_hours']) * HOUR
     K.SHUTTLE_CHARGE_S = float(kh['shuttle_charge_hours']) * HOUR
@@ -131,7 +137,6 @@ def summarize(K, mods, dk, c, days, wall_s):
     every = int(kh['partial_every'])
     req_shift = int(round(int(kh['outbound_full_per_shift']) * every / (every - 1))) if every > 1 else int(kh['outbound_full_per_shift'])
     partial_shift = req_shift - int(kh['outbound_full_per_shift'])
-    ret_ratio, per_ret = float(c['odd_return_ratio']), int(c['odd_return_cartons_per_pallet'])
     u2_cartons = int(kh['outbound_full_per_shift']) * int(kh['z05_cartons_per_pallet']) + partial_shift * int(kh['z05_partial_unpack_cartons'])
     gt10_kho = str(c['odd_gt10_destination']).lower() == 'kho'
     kho_pallets = int(c['warehouse_inbound_target']) + (int(c['warehouse_inbound_odd_gt10_target']) if gt10_kho else 0)
@@ -139,8 +144,8 @@ def summarize(K, mods, dk, c, days, wall_s):
     z05_cartons = []
     for e in ev['Z05_PALLET_UNPACK_START']:
         z05_cartons += [e['demo_time_s']] * int(e['cartons'])
-    returns_in = sorted(T('ODD_RETURN_PALLET_START') + T('Z05_PALLET_PARTIAL_RETURN'))
-    branch_in = sorted(T('CARTON_WAITING_UNPACK') + T('ODD_CARTON_SET_ASIDE'))
+    returns_in = T('Z05_PALLET_PARTIAL_RETURN')
+    branch_in = T('CARTON_WAITING_UNPACK')
     truck_in = sorted(t['arrival_s'] for t in trucks)
     truck_out = sorted(t['released_s'] for t in trucks if t['released_s'] is not None)
 
@@ -151,11 +156,11 @@ def summarize(K, mods, dk, c, days, wall_s):
         ('Docking', 'Pallet lẻ tới vị trí cấp băng sorting', 'pallet', sort_pallets, None, T('LOOSE_PALLET_ON_SPOT'), ('docking', 'pallet_sorting')),
         ('Kho tự động', 'Nhập kho: pallet cất vào kệ', 'pallet', kho_pallets, T('PICKUP_BAY_LOADED'), T('PALLET_STORED'), ('kho_tu_dong', 'nhap_cat')),
         ('Kho tự động', 'Xuất kho: pallet ra cổng tầng', 'pallet', req_shift, T('OUTBOUND_REQUEST_QUEUED'), T('PALLET_EXIT_GATE'), ('kho_tu_dong', 'xuat_ra_cong')),
-        ('Kho tự động', 'Hoàn kho: pallet cất lại kệ', 'pallet', partial_shift + lt10_cartons * ret_ratio / per_ret, returns_in,
+        ('Kho tự động', 'Hoàn kho: pallet cất lại kệ', 'pallet', partial_shift, returns_in,
          T('PALLET_RETURNED_TO_STORAGE'), ('kho_tu_dong', 'hoan_cat')),
         ('Sorting', 'Pallet lẻ bốc hết lên băng', 'pallet', sort_pallets, T('LOOSE_PALLET_ON_SPOT'), T('LOOSE_PALLET_EMPTY'), ('sorting', 'pallet_het')),
         ('Sorting', 'Thùng lẻ tới đầu nhánh 4 tầng', 'thùng', lt10_cartons, T('CARTON_ON_BELT'), branch_in, ('sorting', 'thung_den_tang')),
-        ('Vận chuyển', 'U1: thùng bóc vào tote', 'thùng', lt10_cartons * (1 - ret_ratio), T('CARTON_WAITING_UNPACK'), T('CARTON_PLACED_ON_RACK'),
+        ('Vận chuyển', 'U1: thùng bóc vào tote', 'thùng', lt10_cartons, T('CARTON_WAITING_UNPACK'), T('CARTON_PLACED_ON_RACK'),
          ('van_chuyen', 'u1_boc')),
         ('Vận chuyển', 'Zone 05: pallet kéo khỏi cổng', 'pallet', req_shift, T('PALLET_EXIT_GATE'), T('UNPACK_SPOT'), ('van_chuyen', 'z05_keo')),
         ('Vận chuyển', 'U2: thùng bóc vào tote', 'thùng', u2_cartons, sorted(z05_cartons), T('U2_CARTON_PLACED_ON_RACK'), ('van_chuyen', 'u2_boc')),
@@ -209,11 +214,9 @@ def summarize(K, mods, dk, c, days, wall_s):
         'nhap_buffer_den_cat_phut': stats([x / 60 for x in pair_cycle('PICKUP_BAY_LOADED', 'PALLET_STORED')]),
         'cong_cho_z05_keo_s': stats(pair_cycle('PALLET_EXIT_GATE', 'UNPACK_SPOT')),
         'xuat_tam_boc_den_hoan_s': stats(pair_cycle('Z05_PALLET_UNPACK_START', 'Z05_PALLET_PARTIAL_RETURN')),
-        'hoan_bat_dau_den_cat_phut': stats([x / 60 for x in pair_cycle('Z05_PALLET_PARTIAL_RETURN', 'PALLET_RETURNED_TO_STORAGE')]
-                                           + [x / 60 for x in pair_cycle('ODD_RETURN_PALLET_START', 'PALLET_RETURNED_TO_STORAGE')]),
-        'pallet_hoan_le_ca': len(ev['ODD_RETURN_PALLET_START']) / days,
+        'hoan_bat_dau_den_cat_phut': stats([x / 60 for x in pair_cycle('Z05_PALLET_PARTIAL_RETURN', 'PALLET_RETURNED_TO_STORAGE')]),
         'thung_cho_u1_phut': stats([x / 60 for x in carton_cycle('CARTON_WAITING_UNPACK', ('WORKER_OPEN_CARTON',))]),
-        'bang_tai_s': stats(carton_cycle('CARTON_ON_BELT', ('CARTON_WAITING_UNPACK', 'ODD_CARTON_SET_ASIDE'))),
+        'bang_tai_s': stats(carton_cycle('CARTON_ON_BELT', ('CARTON_WAITING_UNPACK',))),
         'lenh_den_cong_phut': stats([x / 60 for x in pair_cycle('OUTBOUND_REQUEST_QUEUED', 'OUTBOUND_DISPATCH', key='job')]),
     }
     # request -> gate cycle (requests and pallets are different ids: OUTBOUND_DISPATCH carries the request)
@@ -273,10 +276,11 @@ def main():
     ap.add_argument('--days', type=int)
     ap.add_argument('--set', action='append', default=[], metavar='MODULE.KHOA=GIA_TRI',
                     help='ghi đè thông số module, ví dụ --set van_chuyen.u2_cartons_per_rack=16')
-    ap.add_argument('--out', default=str(OUT))
+    ap.add_argument('--out', default=None)
     ap.add_argument('--report-only', action='store_true', help='dựng lại báo cáo từ ket_qua_tong_hop.json')
+    ap.add_argument('--view', action='store_true', help='điều khiển cảnh 3D tong_hop.sdf đang mở trong Gazebo (run-tong_hop.sh view)')
     args = ap.parse_args()
-    out = Path(args.out)
+    out = Path(args.out) if args.out else (OUT / 'xem-3d' if args.view else OUT)
     if args.report_only:
         from report_tong_hop import export
         print(f"Báo cáo Excel: {export(json.loads((out / 'ket_qua_tong_hop.json').read_text(encoding='utf-8')), out)}", flush=True)
@@ -289,10 +293,12 @@ def main():
             overrides[key.strip()] = json.loads(raw)
         except json.JSONDecodeError:
             overrides[key.strip()] = raw
-    days = int(args.days or cfg['days'])
+    days = int(args.days or (cfg.get('view_days', 1) if args.view else cfg['days']))
+    view_speed = float(cfg.get('view_speed_multiplier', 10)) if args.view else None
     mods, dk, c = load_inputs(overrides)
-    K = load_controller(c, mods, days, cfg['step_dt'], cfg['seed'], out)
-    print(f"Mô phỏng tổng: {days} ngày x {c['cycle_duration_s'] / 3600:g} giờ. {c['inbound_trucks_per_day']} xe/ca, "
+    K = load_controller(c, mods, days, cfg['step_dt'], cfg['seed'], out, view_speed)
+    print(f"Mô phỏng tổng{' (xem 3D, tua x' + format(view_speed, 'g') + ')' if view_speed else ''}: "
+          f"{days} ngày x {c['cycle_duration_s'] / 3600:g} giờ. {c['inbound_trucks_per_day']} xe/ca, "
           f"pallet lẻ >10 đi {'kho' if str(c['odd_gt10_destination']).lower() == 'kho' else 'sorting'}, xuất {c['warehouse_outbound_target']} bóc hết/ca "
           f"(1/{c['z05_partial_return_every']} xuất tạm), tồn đầu {c['initial_outbound_pallets']}, P1 "
           f"{c.get('p1_cartons_per_station_per_shift') or 'liên tục'} thùng/trạm/ca"
@@ -304,7 +310,13 @@ def main():
         loop.run_until_complete(K.main())
     except KeyboardInterrupt:
         print('Dừng giữa chừng.', flush=True)
+    except RuntimeError as exc:   # view: Gazebo window closed / unreachable -> report of the part that ran
+        if not (args.view and 'Gazebo' in str(exc)):
+            raise
+        print(f'Mất kết nối Gazebo ({exc}): ghi báo cáo phần đã chạy.', flush=True)
     wall = time.perf_counter() - t0
+    if args.view and K.scheduler.time < days * float(c['cycle_duration_s']) - 1:
+        print(f'Xem 3D dừng ở {K.scheduler.time / 3600:.2f} giờ mô phỏng: báo cáo tính trên phần đã chạy.', flush=True)
     done_days = max(1, min(days, int(K.scheduler.time // float(c['cycle_duration_s']) + 1e-9)))
     r = summarize(K, mods, dk, c, done_days, wall)
     r['nguong'] = float(cfg['dat_nguong_dap_ung'])

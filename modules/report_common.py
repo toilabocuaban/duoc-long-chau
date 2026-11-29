@@ -1,13 +1,15 @@
 """Shared Excel building blocks for the module reports (same look as Long_Chau_Tong_Hop_Bao_Cao.xlsx)."""
 import math
+import re
+import zipfile
 from collections import defaultdict
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-NAVY = '1F3864'
+TITLE_COLOR = '000000'
 FILL_HEAD = PatternFill('solid', fgColor='D9E1F2')
-FILL_SECTION = PatternFill('solid', fgColor=NAVY)
+FILL_SECTION = PatternFill('solid', fgColor=TITLE_COLOR)
 FILL_OK = PatternFill('solid', fgColor='C6EFCE')
 FILL_BAD = PatternFill('solid', fgColor='FFC7CE')
 FILL_INFO = PatternFill('solid', fgColor='FFF2CC')
@@ -16,6 +18,19 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WRAP = Alignment(wrap_text=True, vertical='top')
 OK, BAD, INFO = 'ĐẠT', 'KHÔNG ĐẠT', 'THAM KHẢO'
 HOUR = 3600.0
+
+
+def save_workbook(wb, path):
+    """wb.save that Excel can open: openpyxl 3.1.2 on Python 3.12 writes the file dates as
+    '...+00:00Z' (invalid), and Excel then reports the whole workbook as damaged."""
+    wb.save(path)
+    with zipfile.ZipFile(path) as z:
+        parts = [(i, z.read(i.filename)) for i in z.infolist()]
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        for info, data in parts:
+            if info.filename == 'docProps/core.xml':
+                data = re.sub(rb'\+00:00Z', b'Z', data)
+            z.writestr(info, data)
 
 
 def hms(minutes):
@@ -109,7 +124,7 @@ class Sheet:
     # ---------------------------------------------------------------- blocks
     def title(self, text, sub=None):
         c = self.ws.cell(self.row, 1, text)
-        c.font = Font(bold=True, size=15, color=NAVY)
+        c.font = Font(bold=True, size=15, color=TITLE_COLOR)
         c.alignment = Alignment(vertical='center')
         self.ws.row_dimensions[self.row].height = 26
         self.row += 1

@@ -54,7 +54,8 @@ class DockingChecks(unittest.TestCase):
     def test_arrivals_are_even_over_the_shift(self):
         arrivals = sorted(t['arrival_s'] for t in self.m.trucks.values())
         gaps = {round(b - a, 6) for a, b in zip(arrivals, arrivals[1:])}
-        self.assertEqual(gaps, {self.m.c['cycle_duration_s'] / self.m.c['inbound_trucks_per_day']})
+        window = self.m.c['cycle_duration_s'] - float(self.m.c.get('last_order_before_end_s') or 0)
+        self.assertEqual({round(g, 3) for g in gaps}, {round(window / self.m.c['inbound_trucks_per_day'], 3)})
 
     def test_time_order_of_every_truck(self):
         for t in self.m.trucks.values():

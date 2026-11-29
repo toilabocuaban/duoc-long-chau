@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, LineChart, Reference
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from report_common import BAD, INFO, OK, WRAP, Sheet, hms  # noqa: E402
+from report_common import save_workbook, BAD, INFO, OK, WRAP, Sheet, hms  # noqa: E402
 
 PCT = '0.0'
 GROUP_NAME = {'U1': 'Công nhân U1 (bóc thùng sorting)', 'Z05': 'Công nhân Zone 05 (kéo + bóc pallet kho)',
@@ -29,12 +29,31 @@ def evaluate(r):
     S = p['cycle_duration_s']
     cyc = r['chu_ky_phut']
     rows = []
+    kho = r.get('kho_luu_tru') or {}
+    target = kho.get('muc_tieu_ra_ngay')
+    if target:
+        need = target * n
+        got = sum(kho['ra']['lo'])
+        allow = kho['so_ban_picking'] * kho['lo_moi_rack_ra']
+        rows.append({'chi_tieu': 'Đầu ra khu lưu trữ: số LỌ AGV đưa từ Kho 04 ra bàn picking',
+                     'cach_tinh': f"{target:,} lọ/ngày × {n} ngày; 1 rack = {kho['lo_moi_rack_ra']} lọ. ĐẠT khi ≥ {need - allow:,} "
+                                  f"(trừ 1 rack đang dùng dở mỗi bàn cuối kỳ). Thực tế TB {got / n:,.0f} lọ/ngày",
+                     'ke_hoach': need, 'thuc_te': got, 'dap_ung': got / need, 'ket_qua': OK if got >= need - allow else BAD})
+    pack = r['thiet_bi'].get('lo_moi_thung_dong_goi')
+    if target and p.get('units_per_pack_carton'):
+        need = target * n
+        got = tg['p1_dong_goi'] * pack
+        allow = kho['so_ban_picking'] * pack
+        rows.append({'chi_tieu': 'P1: số LỌ lấy từ rack AGV và đóng gói tại trạm picking',
+                     'cach_tinh': f"{target:,} lọ/ngày × {n} ngày; {pack} lọ/thùng đóng gói. ĐẠT khi ≥ {need - allow:,} "
+                                  f"(trừ 1 thùng đang đóng dở mỗi trạm cuối kỳ). Thực tế TB {got / n:,.0f} lọ/ngày",
+                     'ke_hoach': need, 'thuc_te': got, 'dap_ung': got / need, 'ket_qua': OK if got >= need - allow else BAD})
     # U1: cartons to unpack (not set aside for return); allowance from the fastest arrival -> done cycle.
-    need = tg['u1_can_boc']
+    need = tg['u1_den']
     per_s = need / period if period else 0
     a = int(math.ceil(cyc['u1_den_xong']['min'] * 60 * per_s)) + r['thiet_bi']['nhanh_u1'] * r['thiet_bi']['tang']
     rows.append({'chi_tieu': 'U1: thùng lẻ đã bóc vào tote trên rack',
-                 'cach_tinh': f'Thùng đến U1 cần bóc trong {n} ca (không gồm thùng gom hoàn). ĐẠT khi ≥ {need - a:,} '
+                 'cach_tinh': f'Thùng đến U1 cần bóc trong {n} ca . ĐẠT khi ≥ {need - a:,} '
                               f'(trừ thùng đến trong chu trình nhanh nhất cuối kỳ + 1 thùng đang bóc mỗi nhánh)',
                  'ke_hoach': need, 'thuc_te': tg['u1_boc'], 'dap_ung': tg['u1_boc'] / need if need else None,
                  'ket_qua': OK if tg['u1_boc'] >= need - a else BAD})
@@ -57,20 +76,14 @@ def evaluate(r):
                  'ke_hoach': need, 'thuc_te': tg['u2_boc'], 'dap_ung': tg['u2_boc'] / need, 'ket_qua': OK if tg['u2_boc'] >= floor_u2 else BAD})
     # Returns (partial + odd) handed to the warehouse at the gate.
     p95 = cyc['hoan_vi_tri_den_giao']['p95'] * 60
-    started = tg['hoan_tam_bat_dau'] + tg['hoan_le_bat_dau']
-    got = tg['hoan_tam_giao'] + tg['hoan_le_giao']
+    started = tg['hoan_tam_bat_dau']
+    got = tg['hoan_tam_giao']
     a = sum(1 for x in r['hoan'] if x.get('start_s') is not None and period - p95 <= x['start_s'] < period)
-    rows.append({'chi_tieu': 'Pallet hoàn (xuất tạm + hàng lẻ) đã đẩy vào cổng cho kho',
+    rows.append({'chi_tieu': 'Pallet hoàn (xuất tạm) đã đẩy vào cổng cho kho',
                  'cach_tinh': f'So với pallet hoàn đã bắt đầu trong kỳ ({started}). ĐẠT khi ≥ {max(0, started - a):,} '
                               f'(trừ {a} pallet bắt đầu trong {p95 / 60:.1f} phút cuối kỳ = chu trình hoàn P95)',
                  'ke_hoach': started, 'thuc_te': got, 'dap_ung': got / started if started else None,
                  'ket_qua': OK if got >= started - a else BAD})
-    expect = tg['u1_hoan_tach'] // int(p['odd_return_cartons_per_pallet'])
-    rows.append({'chi_tieu': 'Pallet hàng lẻ dư được gom và hoàn kho',
-                 'cach_tinh': f"{tg['u1_hoan_tach']:,} thùng lẻ được tách ra ÷ {p['odd_return_cartons_per_pallet']} thùng/pallet. "
-                              'Thùng chưa đủ pallet chờ gom tiếp ca sau',
-                 'ke_hoach': expect, 'thuc_te': tg['hoan_le_giao'], 'dap_ung': tg['hoan_le_giao'] / expect if expect else None,
-                 'ket_qua': INFO})
     for key, name, how in [('u1_ton_cuoi_ca', 'Thùng chờ U1 cuối ca không tăng dần', 'Thùng đến đầu nhánh nhưng chưa bóc xong lúc hết ca'),
                            ('z05_ton_cuoi_ca', 'Pallet kho chờ Zone 05 cuối ca không tăng dần', 'Lệnh đã đặt nhưng pallet chưa được kéo khỏi cổng lúc hết ca')]:
         ok, first, second, mx = trend_ok([d[key] for d in r['ngay']])
@@ -111,9 +124,9 @@ def export(r, out_dir):
     _orders(wb.create_sheet('Pallet_Zone05'), r)
     _assumptions(wb.create_sheet('Gia_Dinh_Gioi_Han'), r)
     path = out_dir / f"Bao_Cao_Van_Chuyen_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-    wb.save(path)
+    save_workbook(wb, path)
     try:
-        wb.save(out_dir / 'Bao_Cao_Van_Chuyen_Moi_Nhat.xlsx')
+        save_workbook(wb, out_dir / 'Bao_Cao_Van_Chuyen_Moi_Nhat.xlsx')
     except PermissionError:
         print('Cảnh báo: Bao_Cao_Van_Chuyen_Moi_Nhat.xlsx đang mở trong Excel nên chưa cập nhật; xem file có dấu thời gian.', flush=True)
     return path
@@ -142,11 +155,14 @@ def _overview(ws, r):
     for row in [
         ('Thời gian', 'Số ca mô phỏng', n, 'ca', '1 ca/ngày, các ca chạy nối tiếp; mỗi đầu ca AGV đã sạc đầy'),
         ('Đầu vào', 'Thùng lẻ đến đầu nhánh sorting / ca', plan['thung_le'], 'thùng',
-         f"Đầu ra Module 3. Đến đều; 30% mỗi tầng gom hoàn kho ({p['odd_return_ratio']:g})"),
+         f"Đầu ra Module 3. Đến đều, dừng {float(p.get('last_order_before_end_s') or 0) / 60:.0f} phút trước khi hết ca"),
         ('Đầu vào', 'Pallet kho đến cổng xuất tầng / ca', plan['lenh_kho'], 'pallet',
          f"Đầu ra Module 2: {plan['xuat_het']} bóc hết + {plan['lenh_kho'] - plan['xuat_het']} xuất tạm (lấy {p['z05_partial_unpack_cartons']}/{p['z05_cartons_per_pallet']} thùng)"),
+        ('Đầu vào', 'Số hộp/lọ trong 1 thùng', tb.get('lo_moi_thung', 1), 'lọ', 'Dùng chung cho tote vào và ra khu lưu trữ; U1/U2 lấy từng lọ'),
+        ('Đầu ra yêu cầu', 'Đầu ra khu lưu trữ ra bàn picking mỗi ngày', p.get('storage_out_units_per_day') or 'Không đặt', 'lọ', '1 ngày = 1 ca. Không liên kết với lượng vào kho'),
         ('Đầu vào', 'Nhu cầu P1', p.get('p1_cartons_per_station_per_shift') or 'Liên tục', 'thùng/trạm/ca',
-         'GIẢ ĐỊNH cân bằng vật tư: hộp U1 + U2 đưa vào Kho 04 mỗi ca ÷ số trạm. Liên tục = làm hết năng lực như mô hình tổng'
+         ('Tính từ yêu cầu: lọ/ngày ÷ lọ/thùng đóng gói ÷ số trạm, làm tròn lên' if p.get('storage_out_units_per_day') else
+          'GIẢ ĐỊNH cân bằng vật tư: hộp U1 + U2 đưa vào Kho 04 mỗi ca ÷ số trạm. Liên tục = làm hết năng lực như mô hình tổng')
          if p.get('p1_cartons_per_station_per_shift') else 'Liên tục = làm hết năng lực như mô hình tổng'),
         ('Đối tượng', 'Công nhân U1 / Zone 05 / U2 / P1 mỗi tầng', f"{tb['nhanh_u1']} / {tb['cn_z05']} / {tb['tram_u2']} / {tb['tram_p1']}", 'người',
          f"× {tb['tang']} tầng = {tb['tang'] * (tb['nhanh_u1'] + tb['cn_z05'] + tb['tram_u2'] + tb['tram_p1'])} người. Vị trí theo CAD"),
@@ -154,10 +170,15 @@ def _overview(ws, r):
          f"× {tb['tang']} tầng = {tb['tang'] * (tb['agv_u1'] + tb['agv_u2'] + tb['agv_p1'])} xe. Chung 1 mạng đường + điều phối thời gian theo tầng"),
         ('Thiết bị', 'Vị trí bóc pallet Zone 05 / ô Khu 06 mỗi tầng', f"{tb['vi_tri_z05']} / {tb['o_k06']}", 'vị trí', ''),
         ('Thiết bị', 'Thùng / rack (U1, U2, P1); sức chứa trolley', f"{tb['thung_moi_rack_u1']}, {tb['thung_moi_rack_u2']}, {tb['thung_moi_rack_p1']}; {tb['suc_chua_trolley']}",
-         'thùng', f"{tb['hop_moi_thung']} hộp/thùng. Kịch bản: u1_cartons_per_rack / u2_cartons_per_rack (chỉ chạy nhanh)"),
+         'thùng', f"{tb.get('lo_moi_thung', 1)} lọ/thùng. Kịch bản: u1_cartons_per_rack / u2_cartons_per_rack (chỉ chạy nhanh)"),
         ('Thông số', 'U1: mở thùng / lấy hộp', f"{p['u1_open_carton_s']:g} / {p['u1_pick_box_s']:g}", 'giây', ''),
         ('Thông số', 'U2: mở thùng / lấy hộp', f"{p['u2_open_carton_s']:g} / {p['u2_pick_box_s']:g}", 'giây', ''),
-        ('Thông số', 'P1: thao tác cơ sở', p['p1_pick_box_s'], 'giây', f"1 thùng ≈ {3 * .72 * p['p1_pick_box_s']:.0f} giây"),
+        *([('Đầu vào', 'Số lọ đóng vào 1 thùng tại trạm picking', p['units_per_pack_carton'], 'lọ', 'Lấy từ rack AGV; thùng có thể lấy tiếp từ rack kế tiếp'),
+           ('Thông số', 'P1: đóng gói 1 lọ', p['p1_pack_unit_s'], 'giây', ''),
+           ('Thông số', 'P1: lấy thùng rỗng + đặt thùng xong sang bên', p['p1_carton_handle_s'], 'giây',
+            f"1 thùng = {p['units_per_pack_carton'] * p['p1_pack_unit_s'] + p['p1_carton_handle_s']:.1f} giây")]
+          if p.get('units_per_pack_carton') else
+          [('Thông số', 'P1: thao tác cơ sở', p['p1_pick_box_s'], 'giây', f"1 thùng ≈ {(tb.get('lo_moi_thung', 1) + 2) * .72 * p['p1_pick_box_s']:.0f} giây")]),
         ('Thông số', 'Vận tốc AGV U1 / U2 / P1', f"{p['u1_agv_speed']:g} / {p['u2_agv_speed']:g} / {p['p1_agv_speed']:g}", 'm/s', 'S-curve, quay tại chỗ'),
         ('Thông số', 'Zone 05: đi bộ / kéo pallet tay', f"{p['z05_walk_speed']:g} / {p['dock_pallet_speed']:g}", 'm/s', ''),
         ('Khâu sau', 'Thang xuất lấy pallet hoàn khỏi cổng', p['return_gate_takeaway_s'], 'giây', 'Module 2'),
@@ -175,19 +196,27 @@ def _overview(ws, r):
                fmt={3: '#,##0', 4: '#,##0', 5: '0.0%'}, verdict_col=8)
     s.gap()
 
+    kho = r.get('kho_luu_tru')
+    if kho:
+        s.section('B2. KHU LƯU TRỮ (KHO 04) — VÀO VÀ RA TÍNH RIÊNG, CHƯA LIÊN KẾT', 8)
+        s.header(['Chiều', 'Cách tính', 'Rack / ngày', 'Lọ / ngày', 'Yêu cầu', '', '', 'Ghi chú'])
+        for name, how, side, target in [
+                ('Đầu vào khu lưu trữ', 'Rack tote đầy từ U1 + U2 về Kho 04 (lộ tuyến d)', kho['vao'], None),
+                ('Đầu ra khu lưu trữ', 'Rack có hàng từ Kho 04 ra bàn picking (lộ tuyến e)', kho['ra'], kho['muc_tieu_ra_ngay'])]:
+            s.line([name, how, sum(side['rack']) / n, sum(side['lo']) / n, target or '—', '', '', f"{kho['lo_moi_thung']} lọ/tote"],
+                   fmt={3: '#,##0', 4: '#,##0', 5: '#,##0'})
+        s.gap()
+
     s.section('C. TẦN SUẤT ĐẦU VÀO / ĐẦU RA CỦA CÔNG ĐOẠN', 8)
     s.header(['Dòng hàng', 'Đầu vào / ca', 'Tần suất vào / giờ', 'Tần suất ra / giờ', 'Nhịp ra TB (giây)', 'Ra / vào', '', 'Ghi chú'])
-    ret = float(p['odd_return_ratio'])
     per_full, take = int(p['z05_cartons_per_pallet']), int(p['z05_partial_unpack_cartons'])
     u2_in = plan['xuat_het'] * per_full + (plan['lenh_kho'] - plan['xuat_het']) * take
     for name, unit, rin, got, note in [
-            ('U1: thùng lẻ → tote', f"{plan['thung_le'] * (1 - ret):,.0f} thùng", plan['thung_le'] * (1 - ret) / shift_h, tg['u1_boc'], '24 trạm U1'),
+            ('U1: thùng lẻ → tote', f"{plan['thung_le']:,} thùng", plan['thung_le'] / shift_h, tg['u1_boc'], '24 trạm U1'),
             ('Zone 05: pallet kho kéo khỏi cổng', f"{plan['lenh_kho']} pallet", plan['lenh_kho'] / shift_h, tg['z05_keo'], '2 thang xuất × 4 tầng'),
             ('U2: thùng pallet kho → tote', f"{u2_in:,} thùng", u2_in / shift_h, tg['u2_boc'], ''),
             ('Hoàn kho xuất tạm (bàn giao Module 2)', f"{plan['lenh_kho'] - plan['xuat_het']} pallet", (plan['lenh_kho'] - plan['xuat_het']) / shift_h,
              tg['hoan_tam_giao'], ''),
-            ('Hoàn kho hàng lẻ (bàn giao Module 2)', f"{plan['thung_le'] * ret / p['odd_return_cartons_per_pallet']:.1f} pallet",
-             plan['thung_le'] * ret / p['odd_return_cartons_per_pallet'] / shift_h, tg['hoan_le_giao'], f"Còn {tg['thung_le_cho_gom_cuoi']} thùng chờ gom cuối kỳ"),
             ('P1: thùng đã đóng gói', p.get('p1_cartons_per_station_per_shift') and f"{p['p1_cartons_per_station_per_shift'] * tb['tram_p1'] * tb['tang']:,} thùng" or 'liên tục',
              (p['p1_cartons_per_station_per_shift'] * tb['tram_p1'] * tb['tang'] / shift_h) if p.get('p1_cartons_per_station_per_shift') else None,
              tg['p1_dong_goi'], f"{tb['tram_p1'] * tb['tang']} trạm"),
@@ -232,7 +261,6 @@ def _overview(ws, r):
     s.header(['Bàn giao', 'Giá trị Module 4', '', '', '', '', '', 'Dùng cho'])
     s.line(['Cổng xuất tầng bận chờ Zone 05 kéo (TB / P95)', f"{cyc['cong_cho_keo']['tb'] * 60:.0f} / {cyc['cong_cho_keo']['p95'] * 60:.0f} giây",
             '', '', '', '', '', 'Module 2: gate_clear_s (đang giả định 40 giây)'])
-    s.line(['Pallet hàng lẻ hoàn kho / ca', f"{tg['hoan_le_giao'] / n:.1f} pallet", '', '', '', '', '', 'Module 2: odd_return_pallets_per_shift (đang 36)'])
     s.line(['Pallet xuất tạm: bóc → bắt đầu hoàn (TB)', hms(cyc['z05_boc_pallet']['tb']), '', '', '', '', '',
             'Module 2: partial_return_after_s (đang giả định 10 phút)'])
     s.line(['Thùng chờ ở đầu nhánh U1 (max)', f"{r['max']['u1_cho']} thùng (cả 24 nhánh)", '', '', '', '', '', 'Module 3: nhánh sorting phải chứa được'])
@@ -243,6 +271,9 @@ def _overview(ws, r):
     s.text(f"{'ĐẠT' if verdict else 'KHÔNG ĐẠT'}: khu 4 tầng {'xử lý kịp' if verdict else 'không xử lý kịp'} {plan['thung_le']:,} thùng lẻ và "
            f"{plan['lenh_kho']} pallet kho mỗi ca với {tb['tang'] * (tb['agv_u1'] + tb['agv_u2'] + tb['agv_p1'])} AGV.",
            bold=True, color='006100' if verdict else '9C0006')
+    if kho:
+        s.text(f"Khu lưu trữ mỗi ngày: vào {sum(kho['vao']['lo']) / n:,.0f} lọ, ra bàn picking {sum(kho['ra']['lo']) / n:,.0f} lọ"
+               + (f" (yêu cầu {kho['muc_tieu_ra_ngay']:,})." if kho['muc_tieu_ra_ngay'] else '.'))
     for e in rows:
         if e['ket_qua'] == BAD:
             s.text(f"Không đạt: {e['chi_tieu']} ({e['thuc_te']:,} / {e['ke_hoach']:,})." if isinstance(e['thuc_te'], int) and isinstance(e['ke_hoach'], int)
@@ -261,19 +292,19 @@ def _overview(ws, r):
 
 
 def _days(ws, r):
-    s = Sheet(ws, [8] + [12] * 14)
+    s = Sheet(ws, [8] + [12] * 15)
     s.title('KẾT QUẢ THEO NGÀY', 'Mỗi dòng là 1 ca, tính trong cửa sổ thời gian của ca.')
-    s.header(['Ngày', 'Thùng đến U1', 'Gom hoàn', 'U1 bóc xong', 'Thùng chờ U1 cuối ca', 'Lệnh kho', 'Zone 05 kéo', 'Pallet chờ cuối ca',
-              'U2 bóc xong', 'Hoàn xuất tạm', 'Hoàn hàng lẻ', 'P1 đóng gói', 'AGV chuyến', 'Cổng chờ kéo TB (phút)', 'P1 đơn tồn cuối ca'])
+    s.header(['Ngày', 'Thùng đến U1', 'U1 bóc xong', 'Thùng chờ U1 cuối ca', 'Lệnh kho', 'Zone 05 kéo', 'Pallet chờ cuối ca',
+              'U2 bóc xong', 'Hoàn xuất tạm', 'P1 đóng gói', 'AGV chuyến', 'Cổng chờ kéo TB (phút)', 'P1 đơn tồn cuối ca', 'Kho 04 vào (lọ)', 'Kho 04 ra (lọ)', 'P1 đóng gói (lọ)'])
     first = s.row
     for d in r['ngay']:
-        s.line([d['ngay'], d['u1_den'], d['u1_hoan'], d['u1_boc'], d['u1_ton_cuoi_ca'], d['z05_lenh'], d['z05_keo'], d['z05_ton_cuoi_ca'],
-                d['u2_boc'], d['hoan_tam'], d['hoan_le'], d['p1_dong_goi'], d['agv_chuyen'], d['cong_cho_keo_phut']['tb'], d.get('p1_ton_cuoi_ca')],
-               fmt={14: '0.00'})
+        s.line([d['ngay'], d['u1_den'], d['u1_boc'], d['u1_ton_cuoi_ca'], d['z05_lenh'], d['z05_keo'], d['z05_ton_cuoi_ca'],
+                d['u2_boc'], d['hoan_tam'], d['p1_dong_goi'], d['agv_chuyen'], d['cong_cho_keo_phut']['tb'], d.get('p1_ton_cuoi_ca'), d.get('kho_vao_lo'), d.get('kho_ra_lo'), d.get('p1_lo')],
+               fmt={12: '0.00', 14: '#,##0', 15: '#,##0', 16: '#,##0'})
     last = s.row - 1
     ch = BarChart()
     ch.title = 'Thùng bóc U1 / U2 và đóng gói P1 theo ngày'
-    for col in (4, 9, 12):
+    for col in (3, 8, 10):
         ch.add_data(Reference(ws, min_col=col, min_row=first - 1, max_row=last), titles_from_data=True)
     ch.set_categories(Reference(ws, min_col=1, min_row=first, max_row=last))
     ch.height, ch.width = 8, 18
@@ -281,9 +312,9 @@ def _days(ws, r):
 
 
 def _hours(ws, r):
-    cols = ['u1_den', 'u1_boc', 'z05_keo', 'u2_boc', 'p1_dong_goi', 'agv_chuyen', 'u1_cho_tb', 'z05_cho_tb', 'vi_tri_z05_tb', 'u2_hang_cho_tb', 'thung_le_cho_gom_tb']
+    cols = ['u1_den', 'u1_boc', 'z05_keo', 'u2_boc', 'p1_dong_goi', 'agv_chuyen', 'u1_cho_tb', 'z05_cho_tb', 'vi_tri_z05_tb', 'u2_hang_cho_tb']
     head = ['Thùng đến U1', 'U1 bóc', 'Zone 05 kéo', 'U2 bóc', 'P1 đóng gói', 'AGV chuyến', 'Thùng chờ U1 TB', 'Pallet chờ Zone 05 TB',
-            'Vị trí Zone 05 bận TB', 'Thùng chờ U2 TB', 'Thùng lẻ chờ gom TB']
+            'Vị trí Zone 05 bận TB', 'Thùng chờ U2 TB']
     s = Sheet(ws, [8, 8, 10] + [12] * len(cols))
     shift_h = int(r['thong_so']['cycle_duration_s'] // 3600)
     s.title('KẾT QUẢ THEO GIỜ', 'Phần 1: trung bình theo giờ trong ca (bỏ ngày 1). Phần 2: từng giờ của cả kỳ.')
@@ -308,25 +339,25 @@ def _hours(ws, r):
     s.section('2. TỪNG GIỜ', len(cols) + 3)
     s.header(['Giờ', 'Ngày', 'Giờ trong ca'] + head)
     for h in r['gio']:
-        s.line([h['gio'], h['ngay'], h['gio_trong_ca']] + [h[c] for c in cols], fmt={k: '0.0' for k in range(10, 15)})
+        s.line([h['gio'], h['ngay'], h['gio_trong_ca']] + [h[c] for c in cols], fmt={k: '0.0' for k in range(10, 14)})
 
 
 def _floors(ws, r):
     n = r['so_ngay']
-    s = Sheet(ws, [8, 12, 12, 12, 12, 12, 12, 12, 12, 12])
+    s = Sheet(ws, [8, 12, 12, 12, 12, 12, 12, 12])
     s.title('THEO TẦNG', f'Tổng {n} ca.')
-    s.header(['Tầng', 'Thùng đến U1', 'U1 bóc', 'Thùng gom hoàn', 'Zone 05 kéo', 'U2 bóc', 'Hoàn hàng lẻ', 'Hoàn xuất tạm', 'P1 đóng gói', 'AGV chuyến'])
+    s.header(['Tầng', 'Thùng đến U1', 'U1 bóc', 'Zone 05 kéo', 'U2 bóc', 'Hoàn xuất tạm', 'P1 đóng gói', 'AGV chuyến'])
     first = s.row
     for f in r['theo_tang']:
-        s.line([f['tang'], f['u1_den'], f['u1_boc'], f['u1_hoan'], f['z05_keo'], f['u2_boc'], f['hoan_le'], f['hoan_tam'], f['p1_dong_goi'], f['agv_chuyen']])
+        s.line([f['tang'], f['u1_den'], f['u1_boc'], f['z05_keo'], f['u2_boc'], f['hoan_tam'], f['p1_dong_goi'], f['agv_chuyen']])
     last = s.row - 1
     ch = BarChart()
     ch.title = 'Thùng bóc / đóng gói theo tầng'
-    for col in (3, 6, 9):
+    for col in (3, 5, 7):
         ch.add_data(Reference(ws, min_col=col, min_row=first - 1, max_row=last), titles_from_data=True)
     ch.set_categories(Reference(ws, min_col=1, min_row=first, max_row=last))
     ch.height, ch.width = 7, 14
-    ws.add_chart(ch, f'L{first - 1}')
+    ws.add_chart(ch, f'J{first - 1}')
     s.gap()
     s.section('P1 THEO TRẠM (thùng đóng gói cả kỳ)', 10)
     s.header(['Tầng'] + [f'Trạm {k}' for k in range(1, 1 + r['thiet_bi']['tram_p1'])])
@@ -382,8 +413,7 @@ def _assumptions(ws, r):
         'Module chỉ thay hai đầu bàn giao: Module 3 (thùng xuất hiện ở đầu nhánh sorting, không chạy băng) và Module 2 (pallet được đặt lên cổng '
         'xuất tầng; pallet hoàn đẩy vào cổng được thang xuất lấy sau thời gian cố định).',
         'Pallet kho: tầng nhận do quy tắc của mô hình tổng (_claim_z05_spot: ưu tiên tầng có vị trí bóc và cổng trống). Lệnh xuất luân phiên 2 thang.',
-        'Thùng lẻ: chia vòng 4 tầng, trong tầng chia vòng 6 nhánh; 30% mỗi nhánh được gom hoàn kho.',
-        'Pallet hàng lẻ hoàn kho: Zone 05 chỉ bắt đầu xếp khi tầng không còn pallet kho đang bóc (tối đa chờ 30 phút) — quy tắc của mô hình tổng.',
+        'Thùng lẻ: chia vòng 4 tầng, trong tầng chia vòng 6 nhánh.',
         'P1: mô hình tổng làm liên tục (rack hàng lấy từ Kho 04 không giới hạn). Module mặc định đặt nhu cầu = cân bằng vật tư '
         '(hộp U1 + U2 đưa vào Kho 04 mỗi ca ÷ số trạm) — GIẢ ĐỊNH chờ nhu cầu đơn hàng thực tế. Đặt null để đo năng lực tối đa.',
         'Sức chứa trolley, số hộp/thùng lấy theo config.json (gắn với số model 3D). Số thùng/rack U1/U2 đổi được khi chạy nhanh (kịch bản).',

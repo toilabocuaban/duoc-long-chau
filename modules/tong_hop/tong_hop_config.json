@@ -4,10 +4,16 @@
         "days": "Số ngày mô phỏng (mỗi ngày 1 ca, thời lượng ca lấy từ docking_config.json).",
         "step_dt": "Bước tính khi chạy nhanh (giây). >= 0.25 để chu kỳ công nhân U1/U2/P1/Zone 05/bốc hàng lẻ tính theo thời gian (như Module 3, 4).",
         "seed": "Hạt ngẫu nhiên cho thời gian thao tác và vận tốc đi bộ.",
-        "dat_nguong_dap_ung": "Một khâu ĐẠT khi tồn cuối ca không tăng dần VÀ đầu ra >= tỉ lệ này x kế hoạch (phần còn lại là hàng dở dang cuối kỳ)."
+        "dat_nguong_dap_ung": "Một khâu ĐẠT khi tồn cuối ca không tăng dần VÀ đầu ra >= tỉ lệ này x kế hoạch (phần còn lại là hàng dở dang cuối kỳ).",
+        "view_days": "Xem 3D (file 31): số ca chạy.",
+        "view_speed_multiplier": "Xem 3D: tốc độ tua (1 = thời gian thực). x10 thì 1 ca 8 giờ mất khoảng 48 phút.",
+        "view_floor": "Xem 3D: tầng khu 4 tầng được dựng đủ (trạm, công nhân, AGV, rack, thùng) 1..4. Vỏ nhà, băng tải, xoắn ốc và cổng xuất của cả 4 tầng luôn có. Mô phỏng vẫn chạy đủ 4 tầng. 0 = dựng đủ cả 4 tầng (khoảng 6.200 model, cần trên 16 GB RAM)."
     },
     "days": 10,
     "step_dt": 0.25,
     "seed": 20261128,
-    "dat_nguong_dap_ung": 0.98
+    "dat_nguong_dap_ung": 0.98,
+    "view_days": 1,
+    "view_speed_multiplier": 10,
+    "view_floor": 1
 }

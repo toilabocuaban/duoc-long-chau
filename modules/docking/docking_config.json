@@ -3,6 +3,7 @@
         "muc_dich": "Thông số đầu vào của Module 1 - Docking. Khoá trùng tên với config.json sẽ ghi đè config.json khi chạy module này. Quy tắc chi tiết: QUY_TAC_DOCKING.md.",
         "days": "Số ngày mô phỏng (mỗi ngày 1 ca).",
         "cycle_duration_s": "Thời gian vận hành 1 ca (giây). 28800 = 8 giờ.",
+        "last_order_before_end_s": "Đơn cuối ca đến sớm trước giờ hết ca bao nhiêu giây: đầu vào rải đều trong [0, ca - giá trị này] để toàn bộ đơn của ca làm xong trong ca. 0 = rải đều cả ca.",
         "inbound_trucks_per_day": "Số xe tải đến trong 1 ca.",
         "inbound_cartons_per_truck": "Số thùng trên mỗi xe.",
         "inbound_truck_interval_s": "Khoảng cách giữa 2 xe (giây). null = chia đều: thời gian ca / số xe.",
@@ -30,6 +31,7 @@
     },
     "days": 10,
     "cycle_duration_s": 28800,
+    "last_order_before_end_s": 3600,
     "inbound_trucks_per_day": 60,
     "inbound_cartons_per_truck": 200,
     "inbound_truck_interval_s": null,
@@ -53,5 +55,5 @@
     "even_buffer_hold_s": 0,
     "odd_buffer_hold_s": 0,
     "seed": 20261128,
-    "view_speed_multiplier": 10
+    "view_speed_multiplier": 100
 }

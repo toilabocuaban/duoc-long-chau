@@ -1,13 +1,13 @@
 """Checks of Module 2 - Kho tự động (run: python3 -m unittest test_kho -v, from modules/kho_tu_dong).
 
 controller.py can be imported once per process, so all checks share one short run: a 1-hour shift with the
-default load scaled to one hour (35 inbound, 46 outbound orders, 5 odd returns)."""
+default load scaled to one hour (35 inbound, 46 outbound orders)."""
 import unittest
 
 from run_kho import INITIAL_JOB_BASE, WarehouseModule, load_config, run_module, summarize
 
 SCENARIO = {'days': 1, 'cycle_duration_s': 3600, 'inbound_pallets_per_shift': 35, 'outbound_full_per_shift': 37,
-            'odd_return_pallets_per_shift': 5, 'partial_return_after_s': 300}
+            'partial_return_after_s': 300}
 
 
 class WarehouseChecks(unittest.TestCase):
@@ -52,7 +52,7 @@ class WarehouseChecks(unittest.TestCase):
         self.assertEqual(sum(self.r['loi'].values()), 0)
         for group in (self.r['shuttle'], self.r['thang'], self.r['xe_nang']):
             for x in group:
-                self.assertAlmostEqual(x['lam_viec'] + x['cho'] + x['ranh'], 100.0, delta=0.1)
+                self.assertAlmostEqual(x['lam_viec'] + x.get('chan', 0.0) + x['cho'] + x['ranh'], 100.0, delta=0.1)
 
 
 if __name__ == '__main__':

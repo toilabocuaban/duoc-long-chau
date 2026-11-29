@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from report_common import BAD, INFO, OK, Sheet, hms  # noqa: E402
+from report_common import save_workbook, BAD, INFO, OK, Sheet, hms  # noqa: E402
 
 SHORT = 'THIẾU ĐẦU VÀO'
 
@@ -96,9 +96,9 @@ def export(r, out_dir):
     _inputs(wb.create_sheet('Thong_So'), r)
     _assumptions(wb.create_sheet('Gia_Dinh_Gioi_Han'))
     path = out_dir / f"Bao_Cao_Tong_Hop_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-    wb.save(path)
+    save_workbook(wb, path)
     try:
-        wb.save(out_dir / 'Bao_Cao_Tong_Hop_Moi_Nhat.xlsx')
+        save_workbook(wb, out_dir / 'Bao_Cao_Tong_Hop_Moi_Nhat.xlsx')
     except PermissionError:
         print('Cảnh báo: Bao_Cao_Tong_Hop_Moi_Nhat.xlsx đang mở trong Excel nên chưa cập nhật; xem file có dấu thời gian.', flush=True)
     return path
@@ -114,10 +114,10 @@ def _overview(ws, r, ratio):
 
     s.section('A. KẾ HOẠCH MỖI CA (TỪ 4 FILE CẤU HÌNH MODULE)', 10)
     s.header(['Khâu', 'Nội dung', 'Mỗi ca', 'Đơn vị', 'Nguồn'])
-    for row in [('Docking', 'Xe tải đến (đều trong ca)', kh['xe'], 'xe', 'docking_config.json'),
+    for row in [('Docking', 'Xe tải đến (đều, dừng sớm trước khi hết ca)', kh['xe'], 'xe', 'docking_config.json'),
                 ('Docking', f"Pallet tới buffer kho (chẵn{' + lẻ >10' if kh['gt10_di_kho'] else ''})", kh['pallet_kho'], 'pallet', 'docking_config.json'),
                 ('Docking', 'Pallet lẻ tới cấp băng sorting', kh['pallet_sorting'], 'pallet', 'docking_config.json'),
-                ('Kho tự động', 'Lệnh xuất (bóc hết + xuất tạm), đều trong ca', kh['lenh_xuat'], 'lệnh', 'kho_config.json'),
+                ('Kho tự động', 'Lệnh xuất (bóc hết + xuất tạm), đều, dừng sớm trước khi hết ca', kh['lenh_xuat'], 'lệnh', 'kho_config.json'),
                 ('Sorting', 'Thùng lẻ lên băng', kh['thung_le'], 'thùng', 'kế hoạch xe tải'),
                 ('Vận chuyển', 'Thùng pallet kho vào U2', kh['thung_u2'], 'thùng', 'kho_config.json'),
                 ('Vận chuyển', 'Nhu cầu đóng gói P1', kh['p1'] or 'liên tục', 'thùng', 'van_chuyen_config.json')]:
@@ -164,7 +164,6 @@ def _overview(ws, r, ratio):
             ('Kho → Vận chuyển', 'Lệnh xuất → pallet ra cổng tầng', b['lenh_den_cong_phut'], 'min', 'Module 4: pallet lên cổng khi có chỗ')]:
         conv = (lambda v: hms(v / 60)) if unit == 's' else hms
         s.line([name, how, conv(st['tb']), conv(st['p95']), conv(st['max']), st['n'], '', '', '', assume], fmt={6: '#,##0'})
-    s.line(['Vận chuyển → Kho', 'Pallet hàng lẻ dư hoàn kho / ca', f"{b['pallet_hoan_le_ca']:.1f}", '', '', '', '', '', '', 'Module 2: 36 pallet/ca'])
     s.line(['Vận chuyển', 'Chu trình nhập kho: buffer → cất xong', hms(b['nhap_buffer_den_cat_phut']['tb']), hms(b['nhap_buffer_den_cat_phut']['p95']),
             hms(b['nhap_buffer_den_cat_phut']['max']), b['nhap_buffer_den_cat_phut']['n'], '', '', '', 'Module 2 chạy riêng: TB 4:12'], fmt={6: '#,##0'})
     s.gap()
@@ -177,13 +176,8 @@ def _overview(ws, r, ratio):
            bold=True, color='006100' if ok else '9C0006')
     for row in bad:
         s.text(f"Không đạt — {row['module']}: {row['chi_tieu']} ({row['dau_ra']:,} / {row['ke_hoach']:,.0f}).", color='9C0006')
-    exp_odd = r['ke_hoach']['thung_le'] * float(r['tham_so']['controller'].get('odd_return_ratio', .3)) / \
-        float(r['tham_so']['controller'].get('odd_return_cartons_per_pallet', 30))
     for row in short:
         why = 'khâu trước giao thiếu'
-        if row['chi_tieu'].startswith('Hoàn kho') and r['ban_giao']['pallet_hoan_le_ca'] < 0.9 * exp_odd:
-            why = (f"chỉ {r['ban_giao']['pallet_hoan_le_ca']:.1f}/{exp_odd:.1f} pallet hàng lẻ dư mỗi ca được gom: Zone 05 chỉ gom khi tầng "
-                   'không còn pallet kho đang bóc, mà Zone 05 luôn bận do U2 chậm → thùng lẻ dồn lại')
         s.text(f"Thiếu đầu vào — {row['module']}: {row['chi_tieu']} theo kịp phần được giao ({row['dau_vao']:,}); {why}.")
     busy = sorted(r['nguon_luc'], key=lambda x: -x['lam_viec'])[:3]
     s.text('Nguồn lực bận nhất: ' + '; '.join(f"{x['ten']} ({x['module']}) làm việc {x['lam_viec']:.0f}%" for x in busy) + '.')
@@ -256,10 +250,10 @@ def _assumptions(ws):
         'Mô phỏng tổng chạy controller.main của mô hình toàn nhà máy: không có điểm bàn giao giả lập — Docking giao pallet thật vào buffer, '
         'xe nâng kho lấy đi; kho đưa pallet thật ra cổng tầng, Zone 05 kéo đi; pallet hoàn đi ngược thang xuất về kệ; thùng lẻ đi băng tải tới U1.',
         'Thông số lấy từ 4 file cấu hình module (một nguồn duy nhất). Các quyết định khi làm module đã nằm trong code dùng chung: pallet lẻ >10 '
-        'đi kho, phân công công nhân dock theo thứ tự đến, 30% thùng lẻ mỗi tầng hoàn kho, lệnh xuất đều trong ca, nhu cầu P1.',
+        'đi kho, phân công công nhân dock theo thứ tự đến, lệnh xuất đều trong ca, nhu cầu P1.',
         'Chạy nhanh với bước 0,25 giây (chu kỳ công nhân tính theo thời gian như Module 3, 4); Module 2 chạy riêng dùng 0,1 giây.',
         'Số ô buffer / vị trí cấp băng / thiết bị theo CAD. Tồn kho đầu kỳ theo kho_config.json.',
         'Cột "Chạy riêng" lấy từ reports/<module>/ket_qua_*.json (lần chạy riêng gần nhất), quy về cùng số ca.',
-        'Đầu vào kế hoạch rải đều trong ca; không mô phỏng sự cố thiết bị, nghỉ giữa ca.',
+        'Đầu vào kế hoạch rải đều, đơn cuối ca đến sớm theo last_order_before_end_s của từng module; không mô phỏng sự cố thiết bị, nghỉ giữa ca.',
     ]:
         s.para(t)

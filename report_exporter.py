@@ -308,6 +308,9 @@ class SimulationTracker:
                 "status": "Chờ lệnh",
             }
 
+        # Seconds each pallet waited for a lift (inbound: forklift at the gate, outbound: pallet on the level buffer).
+        self.pallet_lift_waits: dict[str, list[float]] = {"nhap": [], "xuat": []}
+
         self.stage_waits: dict[str, dict[str, Any]] = {}
         for idx, (sk, lbl, desc) in enumerate((
             ("pickup_to_agv", "1. Hàng chờ Ô Pickup -> AGV nhận hàng (Nhập)", "Pallet chẵn nằm tại Ô Pickup chờ AGV tầng 1 tới nhận"),
@@ -364,7 +367,6 @@ class SimulationTracker:
         self.helper_spans: list[tuple[float, float]] = []
         self._helper_open: dict[int, float] = {}
         self._barcode_pending: dict[int, int] = {}
-        self._odd_return_info: dict[int, tuple[int, int]] = {}   # odd-return job -> (floor, cartons)
         self._dock_batch_t0: dict[tuple[int, str, Any], float] = {}
         self._dock_batch_wait: dict[tuple[int, Any], float] = {}
         self._dock_batch_wait_spans: dict[tuple[int, Any], list[tuple[float, float]]] = {}
@@ -710,6 +712,11 @@ class SimulationTracker:
     def record_lift_wait_span(self, lift_id: str, t_start: float, t_end: float) -> None:
         if lift_id in self.lifts:
             _append_span(self.lifts[lift_id]["wait_spans"], t_start, t_end)
+
+    def record_lift_blocked_span(self, lift_id: str, t_start: float, t_end: float) -> None:
+        """Lift stopped but not available: it holds a pallet or its level buffer is still occupied."""
+        if lift_id in self.lifts:
+            _append_span(self.lifts[lift_id].setdefault("blocked_spans", []), t_start, t_end)
 
     def finish_lift_task(self, lift_id: str) -> None:
         if lift_id not in self.lifts:
@@ -1057,17 +1064,7 @@ class SimulationTracker:
             self.occ_steps.append((float(t or 0.0), -1))     # shuttle starts taking a pallet out of its slot
             b = self._day_bucket(t)
             b["dispatched"] = b.get("dispatched", 0) + 1
-        if state == "PALLET_RETURNED_TO_STORAGE" and record.get("odd_return"):
-            b = self._day_bucket(t)
-            b["odd_return_pallets"] = b.get("odd_return_pallets", 0) + 1
-            info = self._odd_return_info.pop(int(record.get("job") or 0), None)
-            if info is not None:   # odd cartons of floor info[0] are now stored in the warehouse
-                of = b.setdefault("odd_back", {})
-                of[info[0]] = of.get(info[0], 0) + info[1]
-        elif state == "ODD_CARTON_SET_ASIDE":
-            b = self._day_bucket(t)
-            b["odd_returned_cartons"] = b.get("odd_returned_cartons", 0) + 1
-        elif state == "DOCK_HELPER_JOIN" and record.get("dock") is not None:
+        if state == "DOCK_HELPER_JOIN" and record.get("dock") is not None:
             self._helper_open[int(record["dock"])] = float(t or 0.0)
             b = self._day_bucket(t)
             b["helper_joins"] = b.get("helper_joins", 0) + 1
@@ -1079,12 +1076,10 @@ class SimulationTracker:
             z = self._day_bucket(t)["z05_cartons"]
             fl = int(record["floor"])
             z[fl] = z.get(fl, 0) + 1
-            # Even (dock) goods only: odd-return pallets carry job ids from 900000 up (controller ODD_RETURN_JOB_BASE).
+            # Even (dock) goods only (job ids below the initial-stock / return range).
             if int(record.get("job") or 0) < 900000:
                 ze = self._day_bucket(t).setdefault("z05_even", {})
                 ze[fl] = ze.get(fl, 0) + 1
-        elif state == "ODD_RETURN_PALLET_READY" and record.get("floor") is not None:
-            self._odd_return_info[int(record["job"])] = (int(record["floor"]), int(record.get("cartons", 0) or 0))
 
     def daily_kpis(self) -> dict[str, Any]:
         """Per-day KPI table (one column per simulated day) for the Bao_Cao_Theo_Ngay sheet."""
@@ -1139,8 +1134,6 @@ class SimulationTracker:
             busy += sum(busy_in(self.workers[k].get("busy_spans") or [], a, b) for k in op_keys)
             op_eff.append(round(min(100.0, 100.0 * busy / cap), 2) if cap > 0 else 0.0)
         helper_joins = [b.get("helper_joins", 0) for b in [self.daily.get(d, {}) for d in days]]
-        odd_ret_cartons = [self.daily.get(d, {}).get("odd_returned_cartons", 0) for d in days]
-        odd_ret_pallets = [self.daily.get(d, {}).get("odd_return_pallets", 0) for d in days]
         belt_speed = float(cfg.get("carton_conveyor_speed", 2.0) or 2.0)
         belt_pitch = max(0.1, float(cfg.get("carton_belt_pitch_m", 0.6) or 0.6))
         belt_cap_h = belt_speed * 3600.0 / belt_pitch
@@ -1168,7 +1161,6 @@ class SimulationTracker:
         # --- Stock left on the shelves at the end of each day (carried over to the next one), pallet by pallet.
         per_full = int(cfg.get("z05_cartons_per_pallet", 30) or 30)
         per_partial = max(0, per_full - int(cfg.get("z05_partial_unpack_cartons", 20) or 0))
-        per_odd = int(cfg.get("odd_return_cartons_per_pallet", 30) or 30)
         moves: list[tuple[float, int, str, int | None]] = []   # (time, order, pallet, cartons or None = taken out)
         for n, tsk in enumerate(self.warehouse_tasks):
             dirn, pid = str(tsk.get("direction", "")), str(tsk.get("pallet_id"))
@@ -1200,7 +1192,6 @@ class SimulationTracker:
         in_eff = [round(100.0 * s / in_target, 2) for s in stored]
         z05 = {fl: [b.get("z05_cartons", {}).get(fl, 0) for b in bucket] for fl in (1, 2, 3, 4)}
         z05_even = {fl: [b.get("z05_even", {}).get(fl, 0) for b in bucket] for fl in (1, 2, 3, 4)}
-        odd_back = {fl: [b.get("odd_back", {}).get(fl, 0) for b in bucket] for fl in (1, 2, 3, 4)}
         shuttles = [s for s in self.shuttles.values() if s.get("index", 0) <= 9]
         sh_eff = []
         for a, b in win:
@@ -1216,10 +1207,8 @@ class SimulationTracker:
             "dock_cartons": dock_cartons, "op_eff": op_eff, "belt_eff": belt_eff, "belt_cap_h": belt_cap_h,
             "people": [n_people] * n_days, "people_split": (n_dock_people, len(op_keys), n_forklift),
             "helper_joins": helper_joins, "helper_h": helper_h, "pool": pool,
-            "odd_ret_cartons": odd_ret_cartons, "odd_ret_pallets": odd_ret_pallets,
-            "odd_ret_pct": [round(100.0 * r / c, 2) if c else 0.0 for r, c in zip(odd_ret_cartons, belt_cartons)],
             "belt_cartons": belt_cartons, "occ_avg": occ_avg, "occ_max": occ_max, "occ_max_t": occ_max_t,
-            "z05_even": z05_even, "odd_back": odd_back,
+            "z05_even": z05_even,
             "end_pallets": end_pallets, "end_cartons": end_cartons, "per_full": per_full, "per_partial": per_partial,
             "in_eff": in_eff, "stored": stored, "dispatched": dispatched, "returned": returned, "z05": z05, "shuttles": [len(self.shuttles)] * n_days, "sh_eff": sh_eff,
             "cycles": cycles, "cycle_h": cycle_h,
@@ -1489,7 +1478,15 @@ class SimulationTracker:
             lf["distance_m"] = round(lf["distance_m"], 2)
             lf["wait_s"] = round(lf["wait_s"], 3)
             lf["max_wait_s"] = round(lf["max_wait_s"], 3)
-            _finalize_three_state(lf, self.sim_duration_s, raw_wait_s=lf["wait_s"])
+            # Not working = blocked + waiting. wait_s is queueing time of pallets, not lift state: no fallback to it.
+            waiting = lf.get("wait_spans") or []
+            blocked = lf.get("blocked_spans") or []
+            lf["wait_spans"] = waiting + blocked
+            _finalize_three_state(lf, self.sim_duration_s, raw_wait_s=0.0)
+            lf["wait_spans"] = waiting
+            blocked_s = _subtract_intervals_seconds(blocked, lf.get("busy_spans") or [], self.sim_duration_s or None)
+            lf["blocked_s"] = round(min(blocked_s, lf["cmd_wait_s"]), 3)
+            lf["blocked_pct"] = min(lf["cmd_wait_pct"], _pct(lf["blocked_s"], self.sim_duration_s)) if self.sim_duration_s > 0 else 0.0
             if lf["fault_count"] > 0:
                 lf["status"] = "Lỗi"
             elif lf["active_task"] is not None:
@@ -2409,7 +2406,7 @@ def _build_sheet_overview(
         ("Thời gian", "Tổng thời gian vận hành kho (1x chuẩn)", summary["sim_duration_hms"], None, "1x chuẩn nhà máy"),
         ("Thời gian", "Thời gian mở mô phỏng (Wall-clock)", summary["wall_duration_hms"], None, f"Tốc độ tua {speed_x:.2f}x"),
         ("Kho AS/RS", "Tổng nhiệm vụ Shuttle - Nhập kho", wh_in, "#,##0", f"Mục tiêu ca: {cfg.get('warehouse_inbound_target', '-')} nhập"),
-        ("Kho AS/RS", "Tổng nhiệm vụ Shuttle - Hoàn kho", wh_ret, "#,##0", "Hàng dư Z05 + pallet gom hàng lẻ cất lại vào kệ"),
+        ("Kho AS/RS", "Tổng nhiệm vụ Shuttle - Hoàn kho", wh_ret, "#,##0", "Hàng dư Z05 cất lại vào kệ"),
         ("Kho AS/RS", "Tổng nhiệm vụ Shuttle - Xuất kho", wh_out_total, "#,##0", f"{wh_out_full} unpack hết (Mục tiêu ca: {out_target}) & {wh_out_part} xuất tạm"),
         ("Kho AS/RS", "TỔNG NHIỆM VỤ SHUTTLE (Nhập + Hoàn + Xuất)", wh_in + wh_ret + wh_out_total, "#,##0", f"Đưa vào kệ (Nhập + Hoàn): {wh_in + wh_ret}"),
         ("Kho AS/RS", "Tỉ lệ TB 9 Shuttle hoạt động", round(summary["shuttle_avg_active_pct"], 2), '0.00"%"', f"Quãng đường 10 xe: {summary['shuttle_total_distance_m']:,.2f} m"),
@@ -2839,7 +2836,7 @@ def _build_asrs_sheet(wb: Workbook, tracker: SimulationTracker, summary: dict[st
     sh_kpi_specs = [
         ("Kho AS/RS", "Tổng thời gian vận hành kho (1x chuẩn)", summary["sim_duration_hms"], None, "Thời gian mô phỏng chuẩn 1x"),
         ("Đội Shuttle (1..10)", "Tổng nhiệm vụ Shuttle - Nhập kho", int(summary["warehouse_inbound_tasks"]), "#,##0", "nhiệm vụ nhập kho"),
-        ("Đội Shuttle (1..10)", "Tổng nhiệm vụ Shuttle - Hoàn kho", wh_ret, "#,##0", "cất lại vào kệ: hàng dư Z05 + pallet gom hàng lẻ"),
+        ("Đội Shuttle (1..10)", "Tổng nhiệm vụ Shuttle - Hoàn kho", wh_ret, "#,##0", "cất lại vào kệ: hàng dư Z05"),
         ("Đội Shuttle (1..10)", "Tổng đưa hàng vào kệ (Nhập + Hoàn)", int(summary["warehouse_inbound_tasks"]) + wh_ret, "#,##0", "nhiệm vụ nhập kho + hoàn kho"),
         ("Đội Shuttle (1..10)", "Tổng nhiệm vụ Shuttle - Xuất kho", wh_out_total, "#,##0", f"{wh_out_full} xuất unpack hết & {wh_out_part} xuất tạm (sẽ hoàn kho)"),
         ("Đội Shuttle (1..10)", "TỔNG NHIỆM VỤ SHUTTLE (Nhập + Hoàn + Xuất)", int(summary["warehouse_inbound_tasks"]) + wh_ret + wh_out_total, "#,##0", "toàn bộ nhiệm vụ của đội shuttle"),
@@ -4759,7 +4756,7 @@ def _build_daily_sheet(wb: Workbook, tracker: SimulationTracker) -> None:
         ("Kho", "Số pallet chẵn xuất kho", k["dispatched"], "pallet",
          "Lượt shuttle lấy pallet ra khỏi kho trong ngày (gồm cả pallet đã hoàn kho được xuất lại)"),
         ("Kho", "Số pallet hoàn kho", k["returned"], "pallet",
-         "Pallet cất lại vào kho: hàng dư từ Zone 05 + pallet gom hàng lẻ"),
+         "Pallet cất lại vào kho: hàng dư từ Zone 05"),
         ("Kho", "Pallet tồn ngày tiếp theo", k["end_pallets"], "pallet",
          "Số pallet còn trên ô kệ lúc hết ca, chuyển sang ngày sau"),
         ("Kho", "Hàng tồn ngày tiếp theo", k["end_cartons"], "thùng",
@@ -4769,16 +4766,8 @@ def _build_daily_sheet(wb: Workbook, tracker: SimulationTracker) -> None:
         ("Kho", "Số hàng xuất sang tầng 3 zone 05", z[3], "thùng", "Thùng đã bóc tại Zone 05 tầng 3"),
         ("Kho", "Số hàng xuất sang tầng 4 zone 05", z[4], "thùng", "Thùng đã bóc tại Zone 05 tầng 4"),
         *[("Kho", f"Số hàng chẵn được xuất sang tầng {fl}", k["z05_even"][fl], "thùng",
-           f"Thùng của pallet chẵn (nhập từ Dock / tồn đầu) đã bóc tại Zone 05 tầng {fl}; không gồm pallet gom hàng lẻ")
+           f"Thùng của pallet chẵn (nhập từ Dock / tồn đầu) đã bóc tại Zone 05 tầng {fl}")
           for fl in (1, 2, 3, 4)],
-        *[("Kho", f"Số hàng lẻ tầng {fl} hoàn về kho", k["odd_back"][fl], "thùng",
-           f"Thùng lẻ gom tại tầng {fl} đã cất lại vào kho tự động trong ngày")
-          for fl in (1, 2, 3, 4)],
-        ("Kho", "Số thùng hàng lẻ hoàn kho", k["odd_ret_cartons"], "thùng",
-         f"Thùng lẻ không unpack tại tầng, để riêng chờ hoàn kho (mục tiêu {float(cfg.get('odd_return_ratio', 0)) * 100:.0f}%)"),
-        ("Kho", "Tỷ lệ hoàn kho hàng lẻ", k["odd_ret_pct"], "%", "Thùng lẻ hoàn kho / thùng lẻ lên băng tải"),
-        ("Kho", "Số pallet hàng lẻ hoàn kho", k["odd_ret_pallets"], "pallet",
-         f"Pallet {cfg.get('odd_return_cartons_per_pallet', 30)} thùng đã cất lại vào kho tự động"),
         ("Kho", "Số lượng 4 Way-Shuttle vận hành", k["shuttles"], "xe", "9 xe làm việc (1 xe/tầng) + 1 xe dự phòng"),
         ("Kho", "Hiệu suất của 4 Way-Shuttle", k["sh_eff"], "%", "Thời gian bận / thời gian ca, TB các shuttle"),
         ("Kho", "Số lượng chu trình vận hành", k["cycles"], "chu trình", "Nhiệm vụ kho hoàn thành (nhập + xuất + hoàn kho)"),
@@ -4851,8 +4840,6 @@ def _build_notes_sheet(wb: Workbook, tracker: SimulationTracker) -> None:
     iv = float(cfg.get("inbound_truck_interval_s", 420) or 420)
     trucks = int(cfg.get("inbound_trucks_per_day", 60))
     pool = int(cfg.get("dock_worker_pool", 0) or 0)
-    ratio = float(cfg.get("odd_return_ratio", 0) or 0) * 100
-    per = int(cfg.get("odd_return_cartons_per_pallet", 30))
     notes = [
         ("Ca làm việc", f"Mỗi ngày 1 ca {day_h:.0f} giờ; các ngày chạy nối tiếp, không reset hàng (tồn kho, pallet, xe chưa xong "
                         "chuyển sang ngày sau). Cuối mỗi ca AGV và shuttle được sạc đầy 100% cho ca sau."),
@@ -4864,17 +4851,12 @@ def _build_notes_sheet(wb: Workbook, tracker: SimulationTracker) -> None:
                               "thùng, và tiếp tục dỡ trong lúc người chính kéo pallet ra buffer zone. Khi có xe mới vào mà "
                               "không còn người rảnh, người đang hỗ trợ rời đi sau khi xong pallet đang làm."
                               if pool else "Mỗi dock cố định 2 công nhân."),
-        ("3. Hoàn kho hàng lẻ", f"{ratio:.0f}% số thùng hàng lẻ (tính theo số thùng) không unpack hết tại các tầng: được để riêng, "
-                                "rồi công nhân Zone 05 xếp lên pallet trống tại khu unpack sau khi đã unpack xong hàng chẵn từ kho "
-                                f"(chờ tối đa 30 phút), {float(cfg.get('odd_return_stack_carton_s', 5)):.0f} giây/thùng."),
-        ("4. Pallet lẻ hoàn kho", f"Mỗi pallet hoàn kho chứa {per} thùng, đi ngược qua băng tải ra, thang xuất và shuttle vào kho "
-                                  "tự động, trở thành tồn kho và có thể được xuất lại sang Zone 05 như pallet khác."),
         ("Tồn kho & lệnh xuất", f"Tồn đầu {cfg.get('initial_outbound_pallets', 0)} pallet (không gồm hàng minh hoạ tĩnh trong 3D). "
                                f"Mục tiêu xuất {cfg.get('warehouse_outbound_target', 300)} pallet unpack hết/ca; lệnh xuất phát khi Zone 05 có ô trống."),
         ("Pallet chẵn unpack dở", f"Cứ {cfg.get('z05_partial_return_every', 5)} pallet xuất có 1 pallet xuất tạm: chỉ unpack "
                                   f"{cfg.get('z05_partial_unpack_cartons', 20)}/{cfg.get('z05_cartons_per_pallet', 30)} thùng, phần còn lại hoàn về kho tự động. Khi pallet đó được xuất lại, "
                                   "Zone 05 chỉ unpack đúng số thùng còn trên pallet."),
-        ("Cách đọc số liệu", "Nhiệm vụ shuttle = Nhập (từ Dock) + Xuất (gồm xuất tạm) + Hoàn kho (hàng dư Z05 + pallet gom hàng lẻ). "
+        ("Cách đọc số liệu", "Nhiệm vụ shuttle = Nhập (từ Dock) + Xuất (gồm xuất tạm) + Hoàn kho (hàng dư Z05). "
                              "Số liệu theo 'cửa dock' khác số liệu theo 'công nhân': 11 cửa dùng chung một nhóm công nhân."),
         ("Thời gian dock (Excel)", (
             f"Dỡ từ xe & xếp lên pallet "
