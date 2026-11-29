@@ -641,6 +641,17 @@ REQ_QUEUE_T={}
 MAX_STORED_INFLIGHT=int(C.get('max_stored_inflight',65))
 INBOUND_TARGET=max(0,int(C.get('warehouse_inbound_target',0)))
 INBOUND_ODD_TARGET=max(0,int(C.get('warehouse_inbound_odd_target',0)))
+def apply_gt10_destination():
+    """Daily pallet limits per flow: odd > 10 cartons/SKU pallets count as warehouse (even-flow) pallets when they go
+    to the automated-warehouse buffer (odd_gt10_destination = "kho")."""
+    global INBOUND_TARGET,INBOUND_ODD_TARGET
+    INBOUND_TARGET=max(0,int(C.get('warehouse_inbound_target',0)))
+    INBOUND_ODD_TARGET=max(0,int(C.get('warehouse_inbound_odd_target',0)))
+    if str(C.get('odd_gt10_destination','sorting')).lower()=='kho':
+        gt10=max(0,int(C.get('warehouse_inbound_odd_gt10_target',0)))
+        if INBOUND_TARGET>0:INBOUND_TARGET+=gt10
+        if INBOUND_ODD_TARGET>0:INBOUND_ODD_TARGET=max(0,INBOUND_ODD_TARGET-gt10)
+apply_gt10_destination()
 OUTBOUND_TARGET=max(0,int(C.get('warehouse_outbound_target',0)))
 DAY_DURATION_S=max(1.0,float(C.get('cycle_duration_s',28800.0) or 28800.0))
 INBOUND_EVEN_INTERVAL_S=max(0.0,float(C.get('inbound_even_interval_s',0.0)))
@@ -726,7 +737,9 @@ RIDE_LIFTS=tuple(f'in_lift_{k}' for k in range(len(LAYOUT.data['ports']['in'])))
 _PALLET_NAMES=[-1,()]
 def floor_pallet_names(changes):
     if _PALLET_NAMES[0]!=len(poses):
-        _PALLET_NAMES[0]=len(poses);_PALLET_NAMES[1]=tuple(n for n in poses if n.startswith('pallet_'))
+        # Initial stock (pallet_out_*) sits in the rack and leaves through the output lifts, never on the forklift
+        # floor; with thousands of them the per-step scan dominated the run time.
+        _PALLET_NAMES[0]=len(poses);_PALLET_NAMES[1]=tuple(n for n in poses if n.startswith('pallet_') and not n.startswith('pallet_out_'))
     extra=tuple(n for n in changes if n.startswith('pallet_') and n not in poses)
     return _PALLET_NAMES[1]+extra if extra else _PALLET_NAMES[1]
 
@@ -1265,7 +1278,10 @@ async def arrivals(total):
                 loose_event('TRUCK_DOCKED',truck=tid+1,dock=dock_id)
                 _show_truck(dock_i,True)
                 await dock_flow.acquire_primary(dock_i)   # shared dock crew: wait for a free worker
-                pals=tr['pallets']
+                # Odd pallets with > 10 cartons/SKU go to the automated-warehouse buffer like even pallets (pallet scan,
+                # SKU entry, wrapping) when odd_gt10_destination is "kho" (decision 2026-11-29); otherwise to sorting.
+                gt10_kho=str(C.get('odd_gt10_destination','sorting')).lower()=='kho'
+                pals=[dict(p,kind='even') if (gt10_kho and p.get('odd_type')=='gt10') else p for p in tr['pallets']]
                 for p_idx,pal in enumerate(pals):
                     nxt=pals[p_idx+1] if p_idx+1<len(pals) else None
                     def _unloaded(last=nxt is None,tid=tid):
@@ -1632,16 +1648,19 @@ ODD_RETURN_RATIO=max(0.0,min(1.0,float(C.get('odd_return_ratio',0.0) or 0.0)))
 ODD_RETURN_PER=max(1,int(C.get('odd_return_cartons_per_pallet',30)))
 ODD_RETURN_JOB_BASE=900000
 ODD_RETURN_PENDING={f:0 for f in LG.floors()}
-_ODD_RETURN_STATE={'cond':None,'carton_seq':0,'pallet_seq':0}
+_ODD_RETURN_STATE={'cond':None,'carton_seq':{},'pallet_seq':0}
 
 def _odd_return_cond():
     if _ODD_RETURN_STATE['cond'] is None:_ODD_RETURN_STATE['cond']=asyncio.Condition()
     return _ODD_RETURN_STATE['cond']
 
-def odd_carton_is_returned():
-    """Exactly odd_return_ratio of the cartons, spread evenly (e.g. 3 of every 10 at 30%)."""
+def odd_carton_is_returned(floor,branch=0):
+    """Exactly odd_return_ratio of the cartons sent to each floor (and to each sorting branch of it), spread evenly
+    (e.g. 3 of every 10 at 30%). Counted per floor + branch: one sequence over all cartons aliases with the 4-floor /
+    6-branch round robin (floors 2 and 4 got twice the returns of floors 1 and 3)."""
     if ODD_RETURN_RATIO<=0:return False
-    k=_ODD_RETURN_STATE['carton_seq'];_ODD_RETURN_STATE['carton_seq']=k+1
+    key=(floor,branch%max(1,len(LG.BRANCHES)))
+    seq=_ODD_RETURN_STATE['carton_seq'];k=seq.get(key,0);seq[key]=k+1
     return int((k+1)*ODD_RETURN_RATIO+1e-9)>int(k*ODD_RETURN_RATIO+1e-9)
 LOOSE_SPOT_FREE=[asyncio.Semaphore(1) for _ in LOOSE_SPOTS]
 _LOOSE_SPOT_ORDER=sorted(
@@ -1812,7 +1831,7 @@ async def loose_worker(k):
         dest=LG.floors()[loose_stats['cartons_on_belt']%len(LG.floors())]
         branch=loose_stats['cartons_on_belt']//len(LG.floors())
         loose_stats['cartons_on_belt']+=1
-        returned=odd_carton_is_returned()
+        returned=odd_carton_is_returned(dest,branch)
         loose_event('CARTON_ON_BELT',carton=n,pallet=p['job'],floor=dest,operator=k,returned=returned)
         background_tasks.append(asyncio.create_task(carton_trip(n,dest,branch,returned=returned)))
         await LOOSE_POOL.done(s)
@@ -3001,7 +3020,17 @@ async def _p1_operator_cycle(floor,st_idx,carton,rack_idx,tray_slot=0):
     await phase(d[4],x=sx,y=sy,yaw=syaw,bend=0.,arm=0.,walk=True)
     st['aside_carton']=(carton,list(med_names))
 
+_P1_DEMAND_COUNT={}
+
 async def p1_operator_cycle(floor,st_idx,*args,**kwargs):
+    # P1 order demand (p1_cartons_per_station_per_shift): carton k of a station is released at k x (shift / demand)
+    # within its shift. Not set = continuous packing (capacity), the former behaviour.
+    demand=C.get('p1_cartons_per_station_per_shift')
+    if demand:
+        k=_P1_DEMAND_COUNT.get((floor,st_idx),0);_P1_DEMAND_COUNT[(floor,st_idx)]=k+1
+        shift_s=float(C.get('cycle_duration_s',28800) or 28800)
+        day,j=divmod(k,int(demand))
+        await engine.until(day*shift_s+j*shift_s/float(demand))
     return await _run_busy_worker(LG.p1_worker_id(floor,st_idx),f'p1_{floor}_{st_idx}',_p1_operator_cycle(floor,st_idx,*args,**kwargs))
 
 def _take_k04_stock(floor,st_idx):
@@ -3744,6 +3773,24 @@ async def requests(total):
     req_limit=total if total is not None else (OUTBOUND_TARGET*_out_days if OUTBOUND_TARGET>0 else (len(out_release_times) if out_release_times is not None else None))
     z05_per=int(C.get('z05_cartons_per_pallet',LG.Z05_CARTONS_PER_PALLET))
     partial_enabled=(Z05_PARTIAL_EVERY>0 and 0<Z05_PARTIAL_CARTONS<z05_per)
+    if str(C.get('outbound_schedule','')).lower()=='even' and total is None and OUTBOUND_TARGET>0:
+        # Even outbound plan (as Module 2): warehouse_outbound_target full unpacks per shift plus 1 partial of every
+        # z05_partial_return_every requests, spread evenly over each shift.
+        every=Z05_PARTIAL_EVERY
+        n=int(round(OUTBOUND_TARGET*every/(every-1))) if (partial_enabled and every>1) else OUTBOUND_TARGET
+        shift_s=float(C.get('cycle_duration_s',DAY_DURATION_S) or DAY_DURATION_S)
+        n_days=max(1,int(round(CYCLE_DURATION_S/shift_s))) if CYCLE_DURATION_S>0 else 1
+        for d in range(n_days):
+            for j in range(n):
+                await engine.until(d*shift_s+j*shift_s/n)
+                if STOP_REQUESTED:return
+                is_partial_req=partial_enabled and request%every==(2%every)
+                REQ_IS_PARTIAL[request]=is_partial_req
+                event(request,'OUTBOUND_REQUEST_QUEUED')
+                REQ_QUEUE_T[request]=scheduler.time
+                await out_queue.put(request)
+                request+=1
+        return
     # Keep outbound pipeline fed up to outbound_prefill_limit without dumping 16 requests at t=0
     total_z05_spots=len(LG.floors())*sum(len(sp) for sp in UNPACK_SPOTS)
     prefill_lim=max(4,int(C.get('outbound_prefill_limit',6)))

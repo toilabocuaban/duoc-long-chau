@@ -1,0 +1,13 @@
+{
+    "_ghi_chu": {
+        "muc_dich": "Chạy mô phỏng tổng (ghép 4 module) bằng mô hình toàn nhà máy controller.py. Thông số nghiệp vụ KHÔNG đặt ở đây: lấy từ docking_config.json, kho_config.json, sorting_config.json, van_chuyen_config.json để 1 nguồn dữ liệu duy nhất. Quy tắc: QUY_TAC_TONG_HOP.md.",
+        "days": "Số ngày mô phỏng (mỗi ngày 1 ca, thời lượng ca lấy từ docking_config.json).",
+        "step_dt": "Bước tính khi chạy nhanh (giây). >= 0.25 để chu kỳ công nhân U1/U2/P1/Zone 05/bốc hàng lẻ tính theo thời gian (như Module 3, 4).",
+        "seed": "Hạt ngẫu nhiên cho thời gian thao tác và vận tốc đi bộ.",
+        "dat_nguong_dap_ung": "Một khâu ĐẠT khi tồn cuối ca không tăng dần VÀ đầu ra >= tỉ lệ này x kế hoạch (phần còn lại là hàng dở dang cuối kỳ)."
+    },
+    "days": 10,
+    "step_dt": 0.25,
+    "seed": 20261128,
+    "dat_nguong_dap_ung": 0.98
+}

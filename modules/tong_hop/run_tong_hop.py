@@ -1,0 +1,322 @@
+"""Mô phỏng tổng: the 4 modules run together in the full factory model (controller.py main), hand-overs included.
+
+Nothing of the process is re-implemented here and there are no stubs: controller.main runs Docking -> automated
+warehouse -> sorting -> 4-floor building as one system. This runner only
+  1. takes every business parameter from the 4 module configs (single source of truth),
+  2. switches on the decisions taken while building the modules (they live in the shared code):
+       odd_gt10_destination = "kho"        odd > 10 cartons/SKU pallets go to the warehouse buffer (Module 1)
+       outbound_schedule = "even"          outbound orders spread evenly over the shift (Module 2)
+       p1_cartons_per_station_per_shift    P1 order demand (Module 4)
+       FIFO dock crew, 30 % odd returns per floor, shift-end AGV wake-up   (already in controller.py / dock_flow.py)
+  3. measures every module and every hand-over from the events of the one run (report_tong_hop.py).
+See QUY_TAC_TONG_HOP.md.
+
+  python3 run_tong_hop.py [--days N] [--set module.key=value ...]
+"""
+import argparse
+import asyncio
+import builtins
+import io
+import json
+import sys
+import time
+from collections import defaultdict
+from contextlib import redirect_stdout
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MODULES = HERE.parent
+ROOT = HERE.parents[1]
+for p in (ROOT, MODULES, MODULES / 'docking'):
+    sys.path.insert(0, str(p))
+from report_common import HOUR, stats  # noqa: E402
+
+OUT = ROOT / 'reports' / 'tong_hop'
+CONFIGS = {'docking': MODULES / 'docking' / 'docking_config.json', 'kho': MODULES / 'kho_tu_dong' / 'kho_config.json',
+           'sorting': MODULES / 'sorting' / 'sorting_config.json', 'van_chuyen': MODULES / 'van_chuyen' / 'van_chuyen_config.json'}
+
+
+def read_json(path):
+    return {k: v for k, v in json.loads(Path(path).read_text(encoding='utf-8')).items() if not k.startswith('_')}
+
+
+def load_inputs(overrides=None):
+    """Module parameters (overrides: {'module.key': value}) -> (module configs, controller config keys)."""
+    import docking_common
+    mods = {name: read_json(path) for name, path in CONFIGS.items()}
+    for key, val in (overrides or {}).items():
+        mod, _, k = key.partition('.')
+        if mod not in mods or not k:
+            raise ValueError(f'--set phải có dạng module.khoa=gia_tri, module thuộc {list(mods)}: {key}')
+        mods[mod][k] = val
+    dk, _ = docking_common.load_config(CONFIGS['docking'], mods['docking'])
+    kh, so, vc = mods['kho'], mods['sorting'], mods['van_chuyen']
+    shift = float(dk['cycle_duration_s'])
+    for name, m in (('kho', kh), ('sorting', so), ('van_chuyen', vc)):
+        if float(m['cycle_duration_s']) != shift:
+            raise ValueError(f'cycle_duration_s của {name} ({m["cycle_duration_s"]}) khác Docking ({shift})')
+    c = {k: dk[k] for k in (
+        'cycle_duration_s', 'inbound_trucks_per_day', 'inbound_cartons_per_truck', 'inbound_truck_interval_s',
+        'warehouse_inbound_target', 'warehouse_inbound_odd_gt10_target', 'warehouse_inbound_odd_lt10_target', 'odd_gt10_destination',
+        'dock_active_count', 'dock_active_ids', 'dock_worker_pool', 'dock_workers_per_truck', 'dock_carton_s_range',
+        'dock_stage_pallet_s', 'dock_pallet_scan_s', 'dock_sku_entry_s', 'dock_wrap_s', 'worker_walk_speed_range_mps',
+        'dock_pallet_speed', 'dock_max_cartons_per_pallet', 'truck_mode', 'truck_count_visible')}
+    c['warehouse_inbound_odd_target'] = int(dk['warehouse_inbound_odd_gt10_target']) + int(dk['warehouse_inbound_odd_lt10_target'])
+    c.update({'warehouse_outbound_target': int(kh['outbound_full_per_shift']), 'z05_partial_return_every': int(kh['partial_every']),
+              'z05_partial_unpack_cartons': int(kh['z05_partial_unpack_cartons']), 'z05_cartons_per_pallet': int(kh['z05_cartons_per_pallet']),
+              'initial_outbound_pallets': int(kh['initial_stock_pallets']), 'outbound_schedule': 'even'})
+    c.update({k: kh[k] for k in ('agv_speed', 'shuttle_speed', 'lift_speed', 'shuttle_positioning_s', 'shuttle_turn_s', 'shuttle_lift_s',
+                                 'lift_settle_s', 'conveyor_speed') if k in kh})
+    c.update({k: so[k] for k in ('loose_unpack_s_range', 'carton_conveyor_speed', 'carton_belt_pitch_m', 'odd_return_ratio',
+                                 'odd_return_cartons_per_pallet')})
+    c.update({k: vc[k] for k in ('u1_open_carton_s', 'u1_pick_box_s', 'u2_open_carton_s', 'u2_pick_box_s', 'p1_pick_box_s',
+                                 'p1_cartons_per_station_per_shift', 'u1_agv_speed', 'u2_agv_speed', 'p1_agv_speed', 'z05_walk_speed',
+                                 'odd_return_stack_carton_s')})
+    return mods, dk, c
+
+
+def load_controller(c, mods, days, step_dt, seed, out=OUT):
+    sys.argv = ['controller.py', '--fast', '--no-gz', '--continuous', '--step-dt', str(float(step_dt)),
+                '--duration', str(float(days) * float(c['cycle_duration_s']))]
+    with redirect_stdout(io.StringIO()):
+        import controller as K
+    K.C.update(c)
+    # Constants controller.py derives from config.json at import time.
+    K.apply_gt10_destination()
+    K.OUTBOUND_TARGET = int(c['warehouse_outbound_target'])
+    K.TRUCK_MODE = True
+    K.Z05_PARTIAL_EVERY = int(c['z05_partial_return_every'])
+    K.Z05_PARTIAL_CARTONS = int(c['z05_partial_unpack_cartons'])
+    K.ODD_RETURN_RATIO = max(0.0, min(1.0, float(c['odd_return_ratio'])))
+    K.ODD_RETURN_PER = max(1, int(c['odd_return_cartons_per_pallet']))
+    kh, vc = mods['kho'], mods['van_chuyen']
+    K.SHUTTLE_CONT_S = float(kh['shuttle_continuous_hours']) * HOUR
+    K.SHUTTLE_CHARGE_S = float(kh['shuttle_charge_hours']) * HOUR
+    for key, attr in (('u1_cartons_per_rack', 'U1_PER_RACK'), ('u2_cartons_per_rack', 'U2_PER_RACK')):
+        if vc.get(key):
+            setattr(K, attr, max(1, int(vc[key])))
+    K._WORKER_RNG.seed(int(seed))
+    # The dock crew / doors are built from the configuration at import: rebuild them with the module values.
+    K.dock_flow = K.DockFlow(K.C, K.engine, K.send, K.poses, K.args.fast, lambda state, **kw: K.loose_event(state, **kw))
+    K.dock_flow.clock = lambda: K.scheduler.time
+    if len(c.get('inbound_pickup_slots', K.INBOUND_PICKUP_SLOTS)) != len(K.INBOUND_PICKUP_SLOTS):
+        print('Lưu ý: mô phỏng tổng dùng đủ ô buffer theo CAD (even/odd_buffer_count của Docking không áp dụng).', flush=True)
+    # Outputs of this run go to reports/tong_hop (not over the files of a normal full-model run).
+    files = Path(out) / 'chi_tiet_mo_hinh_tong'
+    files.mkdir(parents=True, exist_ok=True)
+    K.ROOT = files
+    K._write_event = lambda record: None
+    K.events = []
+    keep = ('[TIẾN ĐỘ]', '[HOÀN THÀNH]', 'Excel report saved')
+    K.print = lambda *a, **kw: builtins.print(*a, **kw) if a and str(a[0]).startswith(keep) else None
+    return K
+
+
+# ---------------------------------------------------------------- KPI summary (from the events of the one run)
+def summarize(K, mods, dk, c, days, wall_s):
+    S = float(c['cycle_duration_s'])
+    period = days * S
+    ev = defaultdict(list)
+    for e in K.events:
+        ev[e['state']].append(e)
+    T = lambda st, cond=None: sorted(e['demo_time_s'] for e in ev[st] if cond is None or cond(e))  # noqa: E731
+    tr = K.tracker
+    trucks = list(tr.trucks.values())
+    lt10_cartons = sum(p['cartons'] for d in range(1) for t in __import__('truck_plan').build_day_plan(K.C, d) for p in t['pallets']
+                       if p.get('odd_type') == 'lt10')
+    vc, kh = mods['van_chuyen'], mods['kho']
+    stations = len(K.LG.P1_STATIONS) * len(K.LG.floors())
+    p1_demand = int(vc.get('p1_cartons_per_station_per_shift') or 0) * stations
+    every = int(kh['partial_every'])
+    req_shift = int(round(int(kh['outbound_full_per_shift']) * every / (every - 1))) if every > 1 else int(kh['outbound_full_per_shift'])
+    partial_shift = req_shift - int(kh['outbound_full_per_shift'])
+    ret_ratio, per_ret = float(c['odd_return_ratio']), int(c['odd_return_cartons_per_pallet'])
+    u2_cartons = int(kh['outbound_full_per_shift']) * int(kh['z05_cartons_per_pallet']) + partial_shift * int(kh['z05_partial_unpack_cartons'])
+    gt10_kho = str(c['odd_gt10_destination']).lower() == 'kho'
+    kho_pallets = int(c['warehouse_inbound_target']) + (int(c['warehouse_inbound_odd_gt10_target']) if gt10_kho else 0)
+    sort_pallets = int(c['warehouse_inbound_odd_lt10_target']) + (0 if gt10_kho else int(c['warehouse_inbound_odd_gt10_target']))
+    z05_cartons = []
+    for e in ev['Z05_PALLET_UNPACK_START']:
+        z05_cartons += [e['demo_time_s']] * int(e['cartons'])
+    returns_in = sorted(T('ODD_RETURN_PALLET_START') + T('Z05_PALLET_PARTIAL_RETURN'))
+    branch_in = sorted(T('CARTON_WAITING_UNPACK') + T('ODD_CARTON_SET_ASIDE'))
+    truck_in = sorted(t['arrival_s'] for t in trucks)
+    truck_out = sorted(t['released_s'] for t in trucks if t['released_s'] is not None)
+
+    # stage: module, name, unit, plan per shift, input times, output times, standalone key
+    stages = [
+        ('Docking', 'Xe tải được giải phóng', 'xe', int(c['inbound_trucks_per_day']), truck_in, truck_out, ('docking', 'xe')),
+        ('Docking', 'Pallet tới buffer nhập kho', 'pallet', kho_pallets, None, T('PICKUP_BAY_LOADED'), ('docking', 'pallet_kho')),
+        ('Docking', 'Pallet lẻ tới vị trí cấp băng sorting', 'pallet', sort_pallets, None, T('LOOSE_PALLET_ON_SPOT'), ('docking', 'pallet_sorting')),
+        ('Kho tự động', 'Nhập kho: pallet cất vào kệ', 'pallet', kho_pallets, T('PICKUP_BAY_LOADED'), T('PALLET_STORED'), ('kho_tu_dong', 'nhap_cat')),
+        ('Kho tự động', 'Xuất kho: pallet ra cổng tầng', 'pallet', req_shift, T('OUTBOUND_REQUEST_QUEUED'), T('PALLET_EXIT_GATE'), ('kho_tu_dong', 'xuat_ra_cong')),
+        ('Kho tự động', 'Hoàn kho: pallet cất lại kệ', 'pallet', partial_shift + lt10_cartons * ret_ratio / per_ret, returns_in,
+         T('PALLET_RETURNED_TO_STORAGE'), ('kho_tu_dong', 'hoan_cat')),
+        ('Sorting', 'Pallet lẻ bốc hết lên băng', 'pallet', sort_pallets, T('LOOSE_PALLET_ON_SPOT'), T('LOOSE_PALLET_EMPTY'), ('sorting', 'pallet_het')),
+        ('Sorting', 'Thùng lẻ tới đầu nhánh 4 tầng', 'thùng', lt10_cartons, T('CARTON_ON_BELT'), branch_in, ('sorting', 'thung_den_tang')),
+        ('Vận chuyển', 'U1: thùng bóc vào tote', 'thùng', lt10_cartons * (1 - ret_ratio), T('CARTON_WAITING_UNPACK'), T('CARTON_PLACED_ON_RACK'),
+         ('van_chuyen', 'u1_boc')),
+        ('Vận chuyển', 'Zone 05: pallet kéo khỏi cổng', 'pallet', req_shift, T('PALLET_EXIT_GATE'), T('UNPACK_SPOT'), ('van_chuyen', 'z05_keo')),
+        ('Vận chuyển', 'U2: thùng bóc vào tote', 'thùng', u2_cartons, sorted(z05_cartons), T('U2_CARTON_PLACED_ON_RACK'), ('van_chuyen', 'u2_boc')),
+        ('Vận chuyển', 'P1: thùng đóng gói', 'thùng', p1_demand or None, None, T('P1_PACKED_CARTON_COMPLETED'), ('van_chuyen', 'p1_dong_goi')),
+    ]
+    def count_before(times, t):
+        import bisect
+        return bisect.bisect_left(times, t)
+    rows = []
+    for mod, name, unit, plan, tin, tout, sa in stages:
+        plan_total = plan * days if plan else None
+        if tin is None and plan:       # planned input spread evenly over each shift
+            tin_count = lambda t, plan=plan: plan * (int(t // S) + min(1.0, (t % S) / S)) if t < period else plan * days  # noqa: E731
+        else:
+            tin_count = (lambda t, tin=tin: count_before(tin, t)) if tin is not None else None
+        backlog = [round(tin_count((d + 1) * S) - count_before(tout, (d + 1) * S)) if tin_count else None for d in range(days)]
+        daily_out = [count_before(tout, (d + 1) * S) - count_before(tout, d * S) for d in range(days)]
+        rows.append({'module': mod, 'chi_tieu': name, 'don_vi': unit, 'ke_hoach_ca': plan, 'ke_hoach': plan_total,
+                     'dau_vao': count_before(tin, period) if tin is not None else None, 'dau_ra': count_before(tout, period),
+                     'ton_cuoi_ca': backlog, 'ra_theo_ngay': daily_out, 'chay_rieng_khoa': list(sa)})
+
+    def pair_cycle(start_state, end_state, key='job'):
+        t0 = {}
+        out = []
+        for e in K.events:
+            if e['state'] == start_state and e.get(key) is not None:
+                # latest start: a returned pallet keeps its job id and can be dispatched / unpacked again days later
+                t0[e[key]] = e['demo_time_s']
+            elif e['state'] == end_state and e.get(key) in t0:
+                out.append(e['demo_time_s'] - t0.pop(e[key]))
+        return out
+
+    def carton_cycle(start_state, end_states):
+        t0, out = {}, []
+        for e in K.events:
+            if e['state'] == start_state:
+                t0[e.get('carton')] = e['demo_time_s']
+            elif e['state'] in end_states and e.get('carton') in t0:
+                out.append(e['demo_time_s'] - t0.pop(e['carton']))
+        return out
+    slot_wait = defaultdict(list)
+    for e in ev['DOCK_SLOT_WAIT']:
+        slot_wait[e.get('classification')].append(float(e.get('wait_s', 0)))
+    gate_wait = [float(e.get('wait_s', 0)) for e in ev['DOCK_GATE_WAIT']]
+    rel = [(t['released_s'] - t['arrival_s']) / 60 for t in trucks if t['released_s'] is not None]
+    handover = {
+        'xe_giai_phong_phut': stats(rel),
+        'dock_cho_o_buffer_s': {k: stats(v) for k, v in slot_wait.items()},
+        'dock_cho_loi_di_s': stats(gate_wait),
+        'buffer_cho_xe_nang_phut': stats([x / 60 for x in pair_cycle('PICKUP_BAY_LOADED', 'AGV_CARRY_TO_INBOUND')]),
+        'nhap_buffer_den_cat_phut': stats([x / 60 for x in pair_cycle('PICKUP_BAY_LOADED', 'PALLET_STORED')]),
+        'cong_cho_z05_keo_s': stats(pair_cycle('PALLET_EXIT_GATE', 'UNPACK_SPOT')),
+        'xuat_tam_boc_den_hoan_s': stats(pair_cycle('Z05_PALLET_UNPACK_START', 'Z05_PALLET_PARTIAL_RETURN')),
+        'hoan_bat_dau_den_cat_phut': stats([x / 60 for x in pair_cycle('Z05_PALLET_PARTIAL_RETURN', 'PALLET_RETURNED_TO_STORAGE')]
+                                           + [x / 60 for x in pair_cycle('ODD_RETURN_PALLET_START', 'PALLET_RETURNED_TO_STORAGE')]),
+        'pallet_hoan_le_ca': len(ev['ODD_RETURN_PALLET_START']) / days,
+        'thung_cho_u1_phut': stats([x / 60 for x in carton_cycle('CARTON_WAITING_UNPACK', ('WORKER_OPEN_CARTON',))]),
+        'bang_tai_s': stats(carton_cycle('CARTON_ON_BELT', ('CARTON_WAITING_UNPACK', 'ODD_CARTON_SET_ASIDE'))),
+        'lenh_den_cong_phut': stats([x / 60 for x in pair_cycle('OUTBOUND_REQUEST_QUEUED', 'OUTBOUND_DISPATCH', key='job')]),
+    }
+    # request -> gate cycle (requests and pallets are different ids: OUTBOUND_DISPATCH carries the request)
+    req_t = {e['job']: e['demo_time_s'] for e in ev['OUTBOUND_REQUEST_QUEUED']}
+    cur, gate_cycle = {}, []
+    for e in K.events:
+        if e['state'] == 'OUTBOUND_DISPATCH':
+            cur[e['job']] = e.get('request')
+        elif e['state'] == 'PALLET_EXIT_GATE' and e['job'] in cur:
+            r = cur.pop(e['job'])
+            if r in req_t:
+                gate_cycle.append((e['demo_time_s'] - req_t[r]) / 60)
+    handover['lenh_den_cong_phut'] = stats(gate_cycle)
+
+    def three(d, wait_key='cmd_wait_pct'):
+        return {'lam_viec': d.get('active_pct', 0.0), 'cho': d.get(wait_key, 0.0), 'ranh': d.get('pure_idle_pct', d.get('idle_pct', 0.0))}
+
+    def group(items, wait_key='cmd_wait_pct'):
+        items = list(items)
+        if not items:
+            return None
+        g = [three(x, wait_key) for x in items]
+        return {'so_luong': len(g), **{k: sum(x[k] for x in g) / len(g) for k in ('lam_viec', 'cho', 'ranh')}}
+    W = tr.workers
+    resources = [
+        ('Docking', 'Cửa dock (có xe đang xử lý)', group([w for k, w in W.items() if k.startswith('dock_')])),
+        ('Kho tự động', 'Xe nâng người lái', group([a for k, a in tr.agvs.items() if k.startswith('agv_')], 'wait_pct')),
+        ('Kho tự động', 'Shuttle chính', group([s for k, s in tr.shuttles.items() if s.get('index', 0) <= 9 and str(k) != 'shuttle_9'])),
+        ('Kho tự động', 'Thang nhập', group([l for k, l in tr.lifts.items() if str(k).startswith('in_')])),
+        ('Kho tự động', 'Thang xuất', group([l for k, l in tr.lifts.items() if str(k).startswith('out_')])),
+        ('Sorting', 'Công nhân bốc hàng lẻ', group([w for k, w in W.items() if k.startswith('op_')])),
+        ('Vận chuyển', 'Công nhân U1', group([w for k, w in W.items() if k.startswith('u1_')])),
+        ('Vận chuyển', 'Công nhân Zone 05', group([w for k, w in W.items() if k.startswith('z05_')])),
+        ('Vận chuyển', 'Công nhân U2', group([w for k, w in W.items() if k.startswith('u2_')])),
+        ('Vận chuyển', 'Công nhân P1', group([w for k, w in W.items() if k.startswith('p1_')])),
+        ('Vận chuyển', 'AGV U1', group([a for k, a in tr.agvs.items() if k.startswith('u1_agv_')], 'wait_pct')),
+        ('Vận chuyển', 'AGV U2', group([a for k, a in tr.agvs.items() if k.startswith('u2_agv_')], 'wait_pct')),
+        ('Vận chuyển', 'AGV P1', group([a for k, a in tr.agvs.items() if k.startswith('p1_agv_')], 'wait_pct')),
+    ]
+    stock_end = int(c['initial_outbound_pallets']) + len(T('PALLET_STORED')) + len(T('PALLET_RETURNED_TO_STORAGE')) - len(T('OUTBOUND_DISPATCH'))
+    return {
+        'thoi_diem_xuat': datetime.now().strftime('%Y-%m-%d %H:%M:%S'), 'wall_s': wall_s, 'so_ngay': days, 'ca_s': S,
+        'ky_danh_gia_s': period, 'tham_so': {'module': mods, 'controller': {k: v for k, v in c.items() if k not in ('inbound_pickup_slots', 'loose_pallet_spots')}},
+        'ke_hoach': {'xe': int(c['inbound_trucks_per_day']), 'pallet_kho': kho_pallets, 'pallet_sorting': sort_pallets, 'lenh_xuat': req_shift,
+                     'thung_le': lt10_cartons, 'thung_u2': u2_cartons, 'p1': p1_demand, 'gt10_di_kho': gt10_kho},
+        'cong_doan': rows, 'ban_giao': handover,
+        'nguon_luc': [{'module': m, 'ten': n, **g} for m, n, g in resources if g],
+        'ton_kho': {'dau': int(c['initial_outbound_pallets']), 'cuoi': stock_end},
+        'lo_tuyen_agv': {p: sum(1 for t in tr.agv_tasks if str(t['task_code']).startswith(p + '-') and t.get('end_s') is not None and t['end_s'] < period)
+                         for p in ('UNP-U1T', 'UNP-U2T', 'UNP-U1R', 'UNP-U2R', 'PK-P1R', 'PK-P1T')},
+        'giao_thong_agv': dict(K.agv_traffic_stats),
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Mô phỏng tổng: 4 module chạy cùng nhau')
+    ap.add_argument('--days', type=int)
+    ap.add_argument('--set', action='append', default=[], metavar='MODULE.KHOA=GIA_TRI',
+                    help='ghi đè thông số module, ví dụ --set van_chuyen.u2_cartons_per_rack=16')
+    ap.add_argument('--out', default=str(OUT))
+    ap.add_argument('--report-only', action='store_true', help='dựng lại báo cáo từ ket_qua_tong_hop.json')
+    args = ap.parse_args()
+    out = Path(args.out)
+    if args.report_only:
+        from report_tong_hop import export
+        print(f"Báo cáo Excel: {export(json.loads((out / 'ket_qua_tong_hop.json').read_text(encoding='utf-8')), out)}", flush=True)
+        return
+    cfg = read_json(HERE / 'tong_hop_config.json')
+    overrides = {}
+    for item in args.set:
+        key, _, raw = item.partition('=')
+        try:
+            overrides[key.strip()] = json.loads(raw)
+        except json.JSONDecodeError:
+            overrides[key.strip()] = raw
+    days = int(args.days or cfg['days'])
+    mods, dk, c = load_inputs(overrides)
+    K = load_controller(c, mods, days, cfg['step_dt'], cfg['seed'], out)
+    print(f"Mô phỏng tổng: {days} ngày x {c['cycle_duration_s'] / 3600:g} giờ. {c['inbound_trucks_per_day']} xe/ca, "
+          f"pallet lẻ >10 đi {'kho' if str(c['odd_gt10_destination']).lower() == 'kho' else 'sorting'}, xuất {c['warehouse_outbound_target']} bóc hết/ca "
+          f"(1/{c['z05_partial_return_every']} xuất tạm), tồn đầu {c['initial_outbound_pallets']}, P1 "
+          f"{c.get('p1_cartons_per_station_per_shift') or 'liên tục'} thùng/trạm/ca"
+          f"{', rack U2 ' + str(K.U2_PER_RACK) + ' thùng' if mods['van_chuyen'].get('u2_cartons_per_rack') else ''}.", flush=True)
+    t0 = time.perf_counter()
+    loop = asyncio.new_event_loop()
+    loop.set_exception_handler(lambda _l, _c: None)
+    try:
+        loop.run_until_complete(K.main())
+    except KeyboardInterrupt:
+        print('Dừng giữa chừng.', flush=True)
+    wall = time.perf_counter() - t0
+    done_days = max(1, min(days, int(K.scheduler.time // float(c['cycle_duration_s']) + 1e-9)))
+    r = summarize(K, mods, dk, c, done_days, wall)
+    r['nguong'] = float(cfg['dat_nguong_dap_ung'])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'ket_qua_tong_hop.json').write_text(json.dumps(r, ensure_ascii=False, indent=1, default=str), encoding='utf-8')
+    from report_tong_hop import export
+    print(f'Xong sau {wall / 60:.0f} phút máy. Báo cáo Excel: {export(r, out)}', flush=True)
+
+
+if __name__ == '__main__':
+    main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    import os
+    os._exit(0)

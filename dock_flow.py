@@ -310,15 +310,23 @@ class DockFlow:
         self.send(LG.operator_pose(wid,x,y,yaw,z0=0. if visible else -6.))
 
     async def acquire_primary(self,i):
-        """A truck docked at door i waits for a free crew member to become its primary worker."""
+        """A truck docked at door i waits for a free crew member to become its primary worker.
+        First come, first served: a worker released by one door used to be taken again at once by that door's next
+        truck, so with a short crew a truck already waiting at another door could starve for hours."""
         if not self.pool_mode:return
         async with self._pc():
             self.primary_waiting+=1
+            self._ticket_seq=getattr(self,'_ticket_seq',0)+1
+            ticket=self._ticket_seq
+            queue=self.__dict__.setdefault('primary_queue',[])
+            queue.append(ticket)
             try:
-                await self._pc().wait_for(lambda:self.pool_free>0)
+                await self._pc().wait_for(lambda:self.pool_free>0 and queue[0]==ticket)
                 self.pool_free-=1
             finally:
+                if ticket in queue:queue.remove(ticket)
                 self.primary_waiting-=1
+                self._pc().notify_all()
         self.primary_on[i]=True
         self._show_worker(worker_id(i),self.states[i],True)
         self.emit('DOCK_PRIMARY_START',dock=self.docks[i]['id'])

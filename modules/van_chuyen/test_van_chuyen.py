@@ -1,0 +1,95 @@
+"""Checks of Module 4 - Vận chuyển (run: python3 -m unittest test_van_chuyen -v, from modules/van_chuyen).
+
+controller.py can be imported once per process, so all checks share one short run: a 1-hour shift with the default
+load scaled to one hour (445 loose cartons, 40 full + 10 partial warehouse pallets)."""
+import re
+import unittest
+from collections import defaultdict
+from pathlib import Path
+
+from run_van_chuyen import ROUTES, TransportModule, load_config, run_module, summarize
+
+SCENARIO = {'days': 1, 'cycle_duration_s': 3600, 'loose_cartons_per_shift': 445, 'outbound_full_per_shift': 40}
+HERE = Path(__file__).resolve().parent
+
+
+class TransportChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = TransportModule(load_config(overrides=SCENARIO))
+        run_module(cls.m)
+        cls.r = summarize(cls.m, 0.0)
+        cls.K = cls.m.K
+
+    def test_u1_cartons_flow_in_time_order(self):
+        done = [x for x in self.m.u1 if x.get('done_s') is not None]
+        self.assertGreater(len(done), 0.9 * sum(1 for x in self.m.u1 if not x['returned']))
+        for x in done:
+            self.assertFalse(x['returned'])
+            self.assertLessEqual(x['t'], x['open_s'])
+            self.assertLess(x['open_s'], x['done_s'])
+        self.assertTrue(all(x.get('done_s') is None for x in self.m.u1 if x['returned']))
+
+    def test_zone05_cartons_are_conserved(self):
+        """Every carton taken off a warehouse pallet is delivered to one U2 station, and U2 never puts away more."""
+        ev = defaultdict(list)
+        for e in self.K.events:
+            ev[e['state']].append(e)
+        taken = defaultdict(int)
+        for e in ev['Z05_PALLET_UNPACK_START']:
+            taken[e['job']] += e['cartons']
+        delivered = defaultdict(int)
+        for e in ev['Z05_CARTON_DELIVERED_TO_U2']:
+            delivered[e['job']] += 1
+        for job, n in delivered.items():
+            self.assertLessEqual(n, taken[job])
+        picked = {e['job'] for e in ev['Z05_PALLET_EMPTY'] + ev['Z05_PALLET_PARTIAL_RETURN']}
+        for job in picked:
+            self.assertEqual(delivered[job], taken[job])
+        self.assertLessEqual(self.r['tong']['u2_boc'], self.r['tong']['z05_thung_giao_u2'])
+
+    def test_one_pallet_per_gate(self):
+        """A floor gate of an output lift holds one pallet at a time (warehouse pallets and returns together)."""
+        spans = defaultdict(list)
+        for x in self.m.requests.values():
+            if x.get('gate_s') is not None and x.get('cleared_s') is not None:
+                spans[(x['port'], x['floor'])].append((x['gate_s'], x['cleared_s']))
+        for x in self.m.returns.values():
+            if x.get('gate_free_s') is not None and x.get('handed_s') is not None:
+                spans[(x['port'], x['floor'])].append((x['gate_free_s'], x['handed_s']))
+        self.assertTrue(spans)
+        for key, sp in spans.items():
+            sp.sort()
+            for (a0, a1), (b0, b1) in zip(sp, sp[1:]):
+                self.assertLessEqual(a1, b0 + 1e-6, key)
+
+    def test_every_agv_mission_is_a_route(self):
+        codes = {re.match(r'([A-Z0-9]+-[A-Z0-9]+)-', t['task_code']).group(1) for t in self.K.tracker.agv_tasks}
+        self.assertTrue(codes)
+        self.assertTrue(codes <= set(ROUTES), codes - set(ROUTES))
+        self.assertTrue(all(x['chuyen'] > 0 for x in self.r['lo_tuyen'] if x['ma'] in ('UNP-U2R', 'PK-P1R', 'PK-P1T')))
+
+    def test_three_states_add_up(self):
+        for a in self.r['agv']:
+            self.assertAlmostEqual(a['lam_viec'] + a['cho'] + a['ranh'], 100.0, delta=0.2)
+        for rows in self.r['cong_nhan'].values():
+            for w in rows:
+                self.assertAlmostEqual(w['lam_viec'] + w['cho'] + w['ranh'], 100.0, delta=0.2)
+
+    def test_scene_is_a_verbatim_subset_of_the_full_scene(self):
+        """The 3D scene of the module reuses the full model's models unchanged (same poses), for later integration."""
+        scene = HERE / 'van_chuyen.sdf'
+        full = HERE.parents[1] / 'warehouse.sdf'
+        if not scene.exists() or not full.exists():
+            self.skipTest('van_chuyen.sdf / warehouse.sdf not built')
+        pat = r'(<model name="([^"]+)">.*?</model>)'
+        whole = {n: m for m, n in re.findall(pat, full.read_text(encoding='utf-8'), flags=re.S)}
+        own = re.findall(pat, scene.read_text(encoding='utf-8'), flags=re.S)
+        self.assertGreater(len(own), 1000)
+        for m, n in own:
+            if n != 'm4_ground':
+                self.assertEqual(m, whole.get(n), n)
+
+
+if __name__ == '__main__':
+    unittest.main()
