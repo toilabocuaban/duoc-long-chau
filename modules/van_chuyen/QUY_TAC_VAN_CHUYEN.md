@@ -1,15 +1,27 @@
 # Module 4 — Vận chuyển khu 4 tầng: quy định và quy tắc mô phỏng
 
-Module này gồm AGV chạy các lộ tuyến a–f trong khu 4 tầng, Zone 05 (kéo và bóc pallet từ kho), trạm unpack U1 và U2, và trạm picking/đóng gói P1. Theo quyết định ngày 2026-11-28, công nhân unpack và đóng gói được gộp vào module này.
+Module này gồm AGV chạy các lộ tuyến a–f trong khu 4 tầng và ba khu làm hàng: khu bóc thùng sau sorting, khu bóc thùng sau xuất kho tự động, khu picking + đóng gói thành phẩm. Theo quyết định ngày 2026-11-28, công nhân bóc thùng và đóng gói được gộp vào module này.
+
+## 0. Tên khu
+
+Báo cáo Excel, config và tài liệu dùng tên khu dưới đây. Mã cũ chỉ còn trong code, tên khoá config (`u1_`, `z05_`, `u2_`, `p1_`) và file kết quả JSON. Bảng tên nằm ở `modules/ten_khu.py`.
+
+| Tên khu | Mã trong code | Ghi chú |
+|---|---|---|
+| Khu bóc thùng sau sorting | U1 | Công nhân ở đầu 24 nhánh sorting, bóc thùng lẻ vào tote trên rack |
+| Khu bóc thùng sau xuất kho tự động | Zone 05 + U2 | Gộp 1 khu, công nhân gộp chung. Gồm 2 việc: **kéo pallet + hạ thùng** (mã Zone 05 / Z05) và **lấy lọ vào tote** (mã U2) |
+| Khu picking + đóng gói thành phẩm | P1 | 56 trạm picking, lấy lọ từ rack AGV và đóng thùng thành phẩm |
+
+Mã công nhân trong sheet Cong_Nhan: BSS = bóc thùng sau sorting, BXK-KEO / BXK-LO = bóc thùng sau xuất kho (kéo pallet + hạ thùng / lấy lọ vào tote), PDG = picking + đóng gói; T = tầng, N = nhánh, S = trạm, CN = công nhân.
 
 ## 1. Phạm vi và điểm bàn giao
 
 | Điểm | Phía trước | Phía sau |
 |---|---|---|
-| Thùng lẻ đến đầu nhánh sorting (`*U632`) của tầng | Module 3 | Module 4 (công nhân U1) |
-| Pallet kho nằm trên cổng xuất tầng (cổng của thang xuất 1 hoặc 2) | Module 2 | Module 4 (Zone 05 kéo bằng xe nâng tay) |
-| Pallet hoàn (xuất tạm, hàng lẻ dư) được đẩy vào cổng xuất tầng | Module 4 | Module 2 (thang xuất đưa về kệ) |
-| Thùng đã đóng gói tại P1 | Module 4 | Ngoài phạm vi (xuất hàng) |
+| Thùng lẻ đến đầu nhánh sorting (`*U632`) của tầng | Module 3 | Module 4 (công nhân khu bóc thùng sau sorting) |
+| Pallet kho nằm trên cổng xuất tầng (cổng của thang xuất 1 hoặc 2) | Module 2 | Module 4 (khu bóc thùng sau xuất kho kéo bằng xe nâng tay) |
+| Pallet hoàn (xuất tạm) được đẩy vào cổng xuất tầng | Module 4 | Module 2 (thang xuất đưa về kệ) |
+| Thùng thành phẩm đã đóng tại khu picking + đóng gói | Module 4 | Ngoài phạm vi (xuất hàng) |
 
 ## 2. Dùng lại code mô hình tổng
 
@@ -17,13 +29,12 @@ Module nạp `controller.py` như thư viện và chạy nguyên các phần sau
 
 | Phần | Code gốc |
 |---|---|
-| U1: mở thùng, lấy hộp đặt vào tote trên rack, bỏ thùng rỗng vào trolley | `carton_trip` (phần sau băng), `u1_operator_cycle` |
-| U1: rack đủ `u1_cartons_per_rack` thùng → AGV đổi rack; trolley đủ `trolley_capacity` thùng → AGV đổi trolley | `u1_agv_swap_cycle`, `u1_trolley_swap_cycle`, `rack_swap`, `trolley_exchange` |
-| Zone 05: kéo pallet khỏi cổng bằng xe nâng tay theo hành lang x = −2,95 | `_z05_pull_from_gate`, `_z05_jack_transfer` |
-| Zone 05: bóc pallet, mang từng thùng tới trạm U2 còn chỗ (tối đa `u2_staging_capacity` thùng chờ / trạm) | `z05_unpack_pallet`, `z05_worker_loop` |
-| U2: bóc thùng vào tote trên rack, AGV U2 đổi rack/trolley | `u2_carton_trip`, `u2_agv_swap_cycle`, `u2_trolley_swap_cycle` |
-| Hàng lẻ dư: đủ 30 thùng của tầng → xếp pallet tại Zone 05 → đưa về cổng | `odd_return_loop` |
-| P1: lấy thùng rỗng từ trolley, lấy hộp từ rack, đóng gói; AGV mang rack hàng (Kho 04) và trolley thùng rỗng (Khu 06) | `p1_station_loop`, `p1_agv_rack_swap_cycle`, `p1_agv_trolley_swap_cycle` |
+| Bóc thùng sau sorting: mở thùng, lấy hộp đặt vào tote trên rack, bỏ thùng rỗng vào trolley | `carton_trip` (phần sau băng), `u1_operator_cycle` |
+| Bóc thùng sau sorting: rack đủ `u1_cartons_per_rack` thùng → AGV đổi rack; trolley đủ `trolley_capacity` thùng → AGV đổi trolley | `u1_agv_swap_cycle`, `u1_trolley_swap_cycle`, `rack_swap`, `trolley_exchange` |
+| Bóc thùng sau xuất kho, việc kéo pallet: kéo pallet khỏi cổng bằng xe nâng tay theo hành lang x = −2,95 | `_z05_pull_from_gate`, `_z05_jack_transfer` |
+| Bóc thùng sau xuất kho, việc hạ thùng: hạ từng thùng khỏi pallet, mang tới trạm lấy lọ còn chỗ (tối đa `u2_staging_capacity` thùng chờ / trạm) | `z05_unpack_pallet`, `z05_worker_loop` |
+| Bóc thùng sau xuất kho, việc lấy lọ: lấy lọ vào tote trên rack, AGV đổi rack/trolley | `u2_carton_trip`, `u2_agv_swap_cycle`, `u2_trolley_swap_cycle` |
+| Picking + đóng gói: lấy thùng rỗng từ trolley, lấy lọ từ rack, đóng gói; AGV mang rack hàng (Kho 04) và trolley thùng rỗng (Khu 06) | `p1_station_loop`, `p1_agv_rack_swap_cycle`, `p1_agv_trolley_swap_cycle` |
 | AGV: mạng đường CAD, giữ chỗ khung thời gian từng nút (không va chạm), pin và sạc | `agv_trip`, `AN.Traffic`, `AgvZonePool`, `_check_agv_needs_charge` |
 | Chọn tầng cho pallet kho: tầng có vị trí bóc trống và cổng trống trước | `_claim_z05_spot` |
 | Tọa độ, model 3D | `four_floor_layout.json`, `loose_goods.py`, `four_floor_scene.py`; cảnh 3D lấy nguyên từ `warehouse.sdf` |
@@ -38,35 +49,41 @@ Module chỉ thay 3 chỗ:
 
 | Lộ tuyến | Mã nhiệm vụ | Nội dung |
 |---|---|---|
-| a + b | `UNP-U1T`, `UNP-U2T` | Mang trolley chứa thùng rỗng đã đầy từ trạm unpack về Khu 06 tập kết (b), rồi mang trolley trống ra trạm (a) |
-| c + d | `UNP-U1R`, `UNP-U2R` | Mang rack tote đầy từ trạm unpack về Kho 04 lưu trữ (d), rồi mang rack tote trống ra trạm (c) |
-| e | `PK-P1R` | Cất rack trống của P1 vào Kho 04 và mang rack tote có hàng từ Kho 04 ra bàn picking |
-| f | `PK-P1T` | Đưa trolley trống của P1 về Khu 06 và mang trolley chứa thùng rỗng ra bàn picking |
+| a + b | `UNP-U1T`, `UNP-U2T` | Mang trolley chứa thùng rỗng đã đầy từ trạm của hai khu bóc thùng về Khu 06 tập kết (b), rồi mang trolley trống ra trạm (a) |
+| c + d | `UNP-U1R`, `UNP-U2R` | Mang rack tote đầy từ trạm của hai khu bóc thùng về Kho 04 lưu trữ (d), rồi mang rack tote trống ra trạm (c) |
+| e | `PK-P1R` | Cất rack trống của khu picking + đóng gói vào Kho 04 và mang rack tote có hàng từ Kho 04 ra bàn picking |
+| f | `PK-P1T` | Đưa trolley trống của khu picking + đóng gói về Khu 06 và mang trolley chứa thùng rỗng ra bàn picking |
 
-Mỗi nhiệm vụ đổi gồm cả 2 chiều nên được đếm là 1 chuyến. Thời gian chu trình tính từ lúc AGV nhận lệnh đến khi về vị trí chờ.
+Trong mã nhiệm vụ, U1 = khu bóc thùng sau sorting, U2 = khu bóc thùng sau xuất kho, P1 = khu picking + đóng gói. Mỗi nhiệm vụ đổi gồm cả 2 chiều nên được đếm là 1 chuyến. Thời gian chu trình tính từ lúc AGV nhận lệnh đến khi về vị trí chờ.
 
 ## 4. Đầu vào (`van_chuyen_config.json`)
 
 | Khoá | Mặc định | Nguồn |
 |---|---|---|
+| `units_per_carton` | 80 | Số hộp/lọ trong 1 thùng, 1 rack = 8 tote. Hai khu bóc thùng cộng thời gian lấy cho mỗi lọ; khi `units_per_pack_carton` = null, khu picking + đóng gói = (số lọ + 2) × 0,72 × `p1_pick_box_s`. Cảnh 3D vẫn vẽ 1 hộp, công nhân đứng tại bàn trong thời gian của các lọ còn lại |
+| `storage_out_units_per_day` | 800.000 | Lọ/ngày đưa từ Kho 04 ra bàn picking (lộ tuyến e) và đóng gói. Nhu cầu khu picking + đóng gói = làm tròn lên (yêu cầu ÷ lọ/thùng đóng gói ÷ 56 trạm). Đầu vào khu lưu trữ (lộ tuyến d) được đếm riêng, chưa liên kết |
+| `units_per_pack_carton` | 50 | Số lọ đóng vào 1 thùng tại trạm picking. Rack trên bàn = 8 tote × `units_per_carton` lọ; hết giữa chừng thì đổi rack rồi lấy tiếp |
+| `p1_pack_unit_s` | 0,5 s | Lấy và đóng 1 lọ |
+| `p1_carton_handle_s` | 17,3 s | Mỗi thùng: lấy thùng rỗng + đặt thùng xong sang bên (giữ giá trị mô hình cũ) |
 | `loose_cartons_per_shift` | 3.560 | Đầu ra Module 3: 120 pallet × 28–34 thùng |
-| `odd_return_ratio` | 0,3 | 30% thùng mỗi tầng gom hoàn kho (đếm theo từng nhánh) |
 | `outbound_full_per_shift` / `partial_every` | 300 / 5 | 375 lệnh/ca, giống Module 2 |
 | `z05_cartons_per_pallet` / `z05_partial_unpack_cartons` | 30 / 20 | config.json |
 | `return_gate_takeaway_s` | 30 s | Giả định: thang xuất lấy pallet hoàn khỏi cổng |
-| `p1_cartons_per_station_per_shift` | 230 | **Giả định cân bằng vật tư**: số hộp U1 + U2 đưa vào Kho 04 mỗi ca (khoảng 2.500 + 10.400 = 12.900) ÷ 56 trạm. null = P1 làm liên tục như mô hình tổng (đo năng lực tối đa) |
-| `u1_cartons_per_rack`, `u2_cartons_per_rack` | null (= 8) | Kịch bản sức chứa rack. Chỉ dùng khi chạy nhanh, vì cảnh 3D chỉ có model hộp thuốc cho 8 thùng/rack |
-| Thời gian U1/U2/P1, vận tốc AGV, đi bộ | config.json | |
+| `p1_cartons_per_station_per_shift` | 230 | **Giả định cân bằng vật tư**: số hộp hai khu bóc thùng đưa vào Kho 04 mỗi ca (khoảng 2.500 + 10.400 = 12.900) ÷ 56 trạm. null = làm liên tục như mô hình tổng (đo năng lực tối đa). Bị thay khi có `storage_out_units_per_day` |
+| `u1_cartons_per_rack`, `u2_cartons_per_rack` | null (= 8) | Kịch bản sức chứa rack của hai khu bóc thùng. Chỉ dùng khi chạy nhanh, vì cảnh 3D chỉ có model hộp thuốc cho 8 thùng/rack |
+| Thời gian thao tác, vận tốc AGV, đi bộ | config.json | |
+| `u2_open_carton_s`, `u2_pick_box_s` | 1,2 s / 1,5 s | Khu bóc thùng sau xuất kho, việc lấy lọ: giống khu bóc thùng sau sorting (module này khác config.json: 0,6 s / 0,7 s) |
+| `u2_workers_per_station` | 2 | Khu bóc thùng sau xuất kho: số công nhân lấy lọ ở mỗi trạm (6 trạm/tầng). N người cùng làm ở 1 trạm (chung rack, xe đẩy) nên 1 thùng mất 1/N thời gian; thời gian AGV đổi rack không đổi. 2 = 48 người lấy lọ + 16 người kéo pallet + hạ thùng = 64 người cả khu. Xem 3D vẫn vẽ 1 người / trạm |
 
 Các thông số **cố định theo cảnh 3D**, chỉ đổi được trong `config.json` vì gắn với số model:
 
 | Thông số | Giá trị |
 |---|---|
-| Thùng / rack P1 | 8 |
+| Thùng / rack khu picking + đóng gói | 8 |
 | Sức chứa trolley | 20 |
-| Hộp / thùng | 1 |
-| Số AGV mỗi tầng (U1 / U2 / P1) | 2 / 2 / 6 |
-| Số trạm và công nhân | Theo CAD |
+| Model hộp / thùng (cảnh 3D; thời gian tính theo `units_per_carton`) | 1 |
+| Số AGV mỗi tầng (bóc sau sorting / bóc sau xuất kho / picking + đóng gói) | 2 / 2 / 6 |
+| Số trạm và vị trí công nhân | Theo CAD |
 
 ## 5. Tiêu chí đánh giá
 
@@ -74,12 +91,16 @@ Chỉ đếm việc xong trong kỳ. Phần trừ hao tính theo chu trình **nh
 
 | Tiêu chí | ĐẠT khi |
 |---|---|
-| U1 bóc thùng vào tote | ≥ thùng cần bóc − (thùng đến trong chu trình nhanh nhất cuối kỳ + 1 thùng mỗi nhánh) |
-| Zone 05 kéo pallet khỏi cổng | ≥ lệnh kế hoạch − số lệnh đặt trong chu trình nhanh nhất cuối kỳ − 1 |
-| U2 bóc thùng của pallet kho (U2 theo kịp Zone 05) | ≥ số thùng đã giao tới trạm U2 − số chỗ chờ trước trạm (3 × 24). Việc pallet có được kéo kịp hay không đã nằm ở tiêu chí Zone 05 |
+| Đầu ra khu lưu trữ (khi có `storage_out_units_per_day`) | lọ ra ≥ yêu cầu × số ngày − 1 rack đang dùng dở mỗi bàn − phần thiếu của ngày 1 (khởi động: rack, Kho 04 và trạm còn trống) |
+| Picking + đóng gói đóng đủ số lọ | lọ đóng gói ≥ yêu cầu × số ngày − 1 thùng đang đóng dở mỗi trạm − phần thiếu của ngày 1 (khởi động) |
+| Bóc thùng sau sorting: thùng bóc vào tote | ≥ thùng cần bóc − (thùng đến trong chu trình nhanh nhất cuối kỳ + 1 thùng mỗi nhánh) |
+| Bóc thùng sau xuất kho: pallet kéo khỏi cổng | ≥ lệnh kế hoạch − số lệnh đặt trong chu trình nhanh nhất cuối kỳ − 1. Trong mô phỏng tổng (sheet M4): so với số pallet kho đã thật sự đưa ra cổng, vì lệnh kho chưa đưa ra cổng lúc hết kỳ thuộc Module 2 |
+| Bóc thùng sau xuất kho: thùng của pallet kho bóc vào tote (việc lấy lọ theo kịp việc hạ thùng) | ≥ số thùng đã hạ tới trạm lấy lọ − số chỗ chờ trước trạm (3 × 24). Việc pallet có được kéo kịp hay không đã nằm ở tiêu chí kéo pallet |
 | Pallet hoàn đẩy vào cổng | ≥ số pallet đã bắt đầu − số pallet bắt đầu trong chu trình P95 cuối kỳ |
-| Thùng chờ U1, pallet chờ Zone 05 và đơn P1 tồn cuối ca | Không tăng dần: TB nửa sau ≤ TB nửa đầu + 1 (bỏ ngày 1) |
-| Cổng chờ kéo, kho phải giữ pallet, pallet hàng lẻ | THAM KHẢO |
+| Thùng chờ ở đầu nhánh sorting, pallet kho chờ kéo, đơn picking tồn cuối ca | Không tăng dần: TB nửa sau ≤ TB nửa đầu + 1 (bỏ ngày 1) |
+| Cổng chờ kéo, kho phải giữ pallet | THAM KHẢO |
+
+Hiệu suất công nhân (mục D): khu bóc thùng sau xuất kho có 1 dòng gộp (trung bình theo số người) và 2 dòng chi tiết cho việc kéo pallet + hạ thùng và việc lấy lọ vào tote.
 
 ## 6. Số liệu bàn giao cho các module khác
 
@@ -87,19 +108,16 @@ Mục F của báo cáo:
 
 | Số liệu | Dùng cho Module 2 |
 |---|---|
-| Thời gian cổng chờ Zone 05 kéo | `gate_clear_s` |
-| Pallet hàng lẻ hoàn kho mỗi ca | `odd_return_pallets_per_shift` |
-| Thời gian bóc pallet xuất tạm | `partial_return_after_s` |
+| Thời gian cổng chờ khu bóc thùng sau xuất kho kéo pallet | `gate_clear_s` |
+| Thời gian hạ thùng pallet xuất tạm | `partial_return_after_s` |
 
-Thêm vào đó là số thùng chờ tối đa ở đầu nhánh U1, dùng cho Module 3.
+Thêm vào đó là số thùng chờ tối đa ở đầu nhánh sorting (khu bóc thùng sau sorting), dùng cho Module 3.
 
 ## 7. Điểm cần biết trong code mô hình tổng
 
-- **P1 không có nhu cầu đơn hàng.** P1 làm liên tục, và rack hàng lấy từ Kho 04 không giới hạn (rack trống được xoay vòng). Khi chạy liên tục, P1 đóng khoảng 20.000 thùng/ca, nhiều hơn lượng U1 + U2 đưa vào (khoảng 12.900). AGV P1 khi đó chiếm mạng đường và làm AGV U2 chậm lại. Vì vậy module mặc định dùng nhu cầu theo cân bằng vật tư.
-- **Sạc đầu ca phải đánh thức nhóm AGV.** Sau khi kết thúc các lượt sạc đầu ca, phải gọi `pool.wake_all()` như `controller.main`. Nếu thiếu, các trạm đang chờ AGV sẽ chờ mãi; module từng gặp lỗi này, P1 dừng từ ca 2.
-- **Rack U1/U2 nhỏ.** Mỗi rack chỉ 8 thùng × 1 hộp, nên AGV đổi rack rất thường xuyên. Công nhân U2 phải chờ AGV phần lớn thời gian.
-- **Pallet hàng lẻ dư phải đợi.** Zone 05 chỉ bắt đầu xếp pallet hàng lẻ dư khi tầng không còn pallet kho đang bóc, hoặc sau tối đa 30 phút (`_claim_z05_spot_after_floor_work`).
-- **Đã sửa ngày 2026-11-29:** `odd_carton_is_returned(floor, branch)` đếm 30% theo từng tầng và nhánh (xem `QUY_TAC_SORTING.md`).
+- **Khu picking + đóng gói không có nhu cầu đơn hàng trong mô hình tổng.** Khu làm liên tục, và rack hàng lấy từ Kho 04 không giới hạn (rack trống được xoay vòng). Khi chạy liên tục, khu đóng khoảng 20.000 thùng/ca, nhiều hơn lượng hai khu bóc thùng đưa vào (khoảng 12.900). AGV picking khi đó chiếm mạng đường và làm AGV khu bóc thùng sau xuất kho chậm lại. Vì vậy module đặt nhu cầu (`storage_out_units_per_day` hoặc cân bằng vật tư).
+- **Sạc đầu ca phải đánh thức nhóm AGV.** Sau khi kết thúc các lượt sạc đầu ca, phải gọi `pool.wake_all()` như `controller.main`. Nếu thiếu, các trạm đang chờ AGV sẽ chờ mãi; module từng gặp lỗi này, khu picking dừng từ ca 2.
+- **Rack của hai khu bóc thùng nhỏ.** Mỗi rack chỉ 8 thùng, nên AGV đổi rack thường xuyên; công nhân phải chờ AGV một phần thời gian.
 
 ## 8. Cách chạy
 

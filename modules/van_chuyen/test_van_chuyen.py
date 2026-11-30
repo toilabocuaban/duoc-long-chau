@@ -9,7 +9,9 @@ from pathlib import Path
 
 from run_van_chuyen import ROUTES, TransportModule, load_config, run_module, summarize
 
-SCENARIO = {'days': 1, 'cycle_duration_s': 3600, 'loose_cartons_per_shift': 445, 'outbound_full_per_shift': 40}
+SCENARIO = {'days': 1, 'cycle_duration_s': 3600, 'loose_cartons_per_shift': 445, 'outbound_full_per_shift': 40,
+            'units_per_carton': 80, 'storage_out_units_per_day': 100000,
+            'units_per_pack_carton': 50, 'p1_pack_unit_s': 0.5, 'p1_carton_handle_s': 17.3}
 HERE = Path(__file__).resolve().parent
 
 
@@ -23,12 +25,10 @@ class TransportChecks(unittest.TestCase):
 
     def test_u1_cartons_flow_in_time_order(self):
         done = [x for x in self.m.u1 if x.get('done_s') is not None]
-        self.assertGreater(len(done), 0.9 * sum(1 for x in self.m.u1 if not x['returned']))
+        self.assertGreater(len(done), 0.9 * len(self.m.u1))
         for x in done:
-            self.assertFalse(x['returned'])
             self.assertLessEqual(x['t'], x['open_s'])
             self.assertLess(x['open_s'], x['done_s'])
-        self.assertTrue(all(x.get('done_s') is None for x in self.m.u1 if x['returned']))
 
     def test_zone05_cartons_are_conserved(self):
         """Every carton taken off a warehouse pallet is delivered to one U2 station, and U2 never puts away more."""
@@ -43,10 +43,28 @@ class TransportChecks(unittest.TestCase):
             delivered[e['job']] += 1
         for job, n in delivered.items():
             self.assertLessEqual(n, taken[job])
-        picked = {e['job'] for e in ev['Z05_PALLET_EMPTY'] + ev['Z05_PALLET_PARTIAL_RETURN']}
+        # the last carton of a pallet emptied in the final 2 minutes may still be on its way to U2 when the run stops
+        picked = {e['job'] for e in ev['Z05_PALLET_EMPTY'] + ev['Z05_PALLET_PARTIAL_RETURN']
+                  if e['demo_time_s'] < SCENARIO['cycle_duration_s'] - 120}
         for job in picked:
             self.assertEqual(delivered[job], taken[job])
         self.assertLessEqual(self.r['tong']['u2_boc'], self.r['tong']['z05_thung_giao_u2'])
+
+    def test_storage_in_and_out_are_counted_from_rack_missions(self):
+        kho = self.r['kho_luu_tru']
+        routes = {x['ma']: x['chuyen'] for x in self.r['lo_tuyen']}
+        self.assertEqual(sum(kho['ra']['rack']), routes['PK-P1R'])
+        self.assertEqual(sum(kho['vao']['rack']), routes['UNP-U1R'] + routes['UNP-U2R'])
+        self.assertEqual(sum(kho['ra']['lo']), sum(kho['ra']['rack']) * kho['lo_moi_rack_ra'])
+
+    def test_pack_cartons_take_their_units_from_the_racks(self):
+        """Every rack taken away from a desk was emptied by 50-unit cartons (640 units per rack)."""
+        per_rack = self.K.P1_PER_RACK * self.m.p['units_per_carton']
+        for key, st in self.K.P1_STATE.items():
+            started = self.K._P1_DEMAND_COUNT.get(key, 0)
+            taken = st['rack_swaps'] * per_rack + (per_rack - st.get('rack_units', per_rack))
+            self.assertLessEqual(abs(taken - started * 50), per_rack, key)
+        self.assertGreater(sum(st['rack_swaps'] for st in self.K.P1_STATE.values()), 0)
 
     def test_one_pallet_per_gate(self):
         """A floor gate of an output lift holds one pallet at a time (warehouse pallets and returns together)."""

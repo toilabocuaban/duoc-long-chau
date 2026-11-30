@@ -62,6 +62,7 @@ def load_controller(p, view=False):
     runtime = {k: v for k, v in p.items() if k in K.C}
     K.C.update(runtime)
     K.C['cycle_duration_s'] = float(p['cycle_duration_s'])
+    K.C['last_order_before_end_s'] = p.get('last_order_before_end_s')
     if view:
         K.C['speed_multiplier'] = float(p['view_speed_multiplier'])
     K.SHUTTLE_CONT_S = float(p['shuttle_continuous_hours']) * 3600.0
@@ -89,7 +90,6 @@ class WarehouseModule:
         self.inbound_waiting = 0
         self.tasks = []
         self._pallet_seq = 0
-        self._odd_seq = 0
 
     # ---------------------------------------------------------------- helpers
     def take_pallet_model(self):
@@ -225,7 +225,7 @@ class WarehouseModule:
         """Module 1 output: pallets reach the inbound buffer evenly; a pallet waits at the dock when all bays are full."""
         K = self.K
         n = int(self.p['inbound_pallets_per_shift'])
-        interval = self.S / n
+        interval = (self.S - float(self.p.get('last_order_before_end_s') or 0)) / n
         seq = 0
         for day in range(self.days):
             for k in range(n):
@@ -261,7 +261,7 @@ class WarehouseModule:
         K = self.K
         n = requests_per_shift(self.p)
         every = int(self.p['partial_every'])
-        interval = self.S / n
+        interval = (self.S - float(self.p.get('last_order_before_end_s') or 0)) / n
         r = 0
         for day in range(self.days):
             for k in range(n):
@@ -276,34 +276,6 @@ class WarehouseModule:
                 K.event(r, 'OUTBOUND_REQUEST_QUEUED')
                 await K.out_queue.put(r)
                 r += 1
-
-    async def odd_returns(self):
-        """Pallets of left-over odd cartons coming back from the floors, evenly over the shift."""
-        K = self.K
-        n = int(self.p['odd_return_pallets_per_shift'])
-        if n <= 0:
-            return
-        per = int(self.p['odd_return_cartons_per_pallet'])
-        interval = self.S / n
-        floors = K.LG.floors()
-        for day in range(self.days):
-            for k in range(n):
-                t_ret = day * self.S + (k + .5) * interval
-                await K.engine.until(t_ret)
-                if K.STOP_REQUESTED:
-                    return
-                self._odd_seq += 1
-                q = self._odd_seq
-                floor, zone = floors[q % len(floors)], q % len(K.UNPACK_SPOTS)
-                spot = K.UNPACK_SPOTS[zone][0]
-                pallet = self.take_pallet_model()
-                items = list(zip(K._alloc_z05_cartons(floor, per), K.LG.z05_stack_positions(spot, floor, per)))
-                job = K.ODD_RETURN_JOB_BASE + q
-                level, sid = q % len(K.C['storage_levels']), K.LAYOUT.job_slots[q % len(K.LAYOUT.job_slots)]
-                K.send({pallet: (spot[0], spot[1], K.LG.LEVELS[floor - 1], 0.)}, transmit=self.view)
-                self.returns[job] = {'type': 'odd', 'start_s': t_ret, 'cartons': per}
-                self.spawn(K._z05_return_partial_pallet(floor, zone, spot, None, pallet, pallet, items, job, level, sid, zone,
-                                                        ret_label='Hoàn kho (Hàng lẻ dư)'))
 
     async def sampler(self):
         K = self.K
@@ -355,7 +327,7 @@ class WarehouseModule:
             VC.install_flush_filter(K)
             await VC.connect(K)
         ticker = asyncio.create_task(K.engine.run())
-        procs = [self.inbound_arrivals(), self.outbound_requests(), self.odd_returns(), self.sampler(),
+        procs = [self.inbound_arrivals(), self.outbound_requests(), self.sampler(),
                  self.shift_end_recharge(), self.progress(),
                  *(K.agv_worker(i) for i in range(K.N_FORKLIFTS)), K.outbound_worker(0), K.outbound_worker(1)]
         self.tasks = [asyncio.create_task(c) for c in procs]
@@ -436,9 +408,9 @@ def summarize(m, wall_s):
     reqs = list(m.requests.values())
     rets = list(m.returns.values())
     plan = {'nhap': int(p['inbound_pallets_per_shift']), 'xuat': requests_per_shift(p),
-            'xuat_het': int(p['outbound_full_per_shift']), 'hoan_le': int(p['odd_return_pallets_per_shift'])}
+            'xuat_het': int(p['outbound_full_per_shift'])}
     plan['xuat_tam'] = plan['xuat'] - plan['xuat_het']
-    plan['hoan'] = plan['xuat_tam'] + plan['hoan_le']
+    plan['hoan'] = plan['xuat_tam']
 
     def day_rows():
         rows = []
@@ -454,8 +426,7 @@ def summarize(m, wall_s):
                 'xuat_het': sum(1 for r in reqs if w(r.get('gate_s')) and not r['partial']),
                 'xuat_tam': sum(1 for r in reqs if w(r.get('gate_s')) and r['partial']),
                 'hoan_cat': sum(1 for r in rets if w(r.get('stored_s'))),
-                'hoan_tam': sum(1 for r in rets if w(r.get('stored_s')) and r['type'] == 'partial'),
-                'hoan_le': sum(1 for r in rets if w(r.get('stored_s')) and r['type'] == 'odd'),
+                'hoan_tam': sum(1 for r in rets if w(r.get('stored_s'))),
                 'ton_cuoi_ca': next((s[1] for s in reversed(m.samples) if s[0] < t1), None),
                 'nhap_ton_cuoi_ca': sum(1 for r in inbound if r['arrival_s'] < t1 and not (r.get('stored_s') is not None and r['stored_s'] < t1)),
                 'xuat_ton_cuoi_ca': sum(1 for r in reqs if r['t'] < t1 and not (r.get('gate_s') is not None and r['gate_s'] < t1)),
@@ -500,6 +471,10 @@ def summarize(m, wall_s):
         lifts.append({'id': lid, 'loai': 'Thang nhập' if lid.startswith('in_') else 'Thang xuất',
                       'nhap': lf.get('inbound_count', 0), 'xuat': lf.get('outbound_count', 0) + lf.get('partial_out_count', 0),
                       'hoan': lf.get('return_count', 0), 'quang_duong_m': lf.get('distance_m', 0.0), **three_state(lf)})
+    # Lifts only: 'chan' = stopped but occupied, split out of 'cho'; lam_viec + chan + cho + ranh = 100.
+    for row in lifts:
+        row['chan'] = tr.lifts[row['id']].get('blocked_pct', 0.0)
+        row['cho'] = max(0.0, row['cho'] - row['chan'])
     forklifts = []
     for aid in sorted(a for a in tr.agvs if str(a).startswith('agv_')):
         a = tr.agvs[aid]
@@ -528,10 +503,11 @@ def summarize(m, wall_s):
             'xuat_tam': sum(1 for r in reqs if in_p(r.get('gate_s')) and r['partial']),
             'hoan_bat_dau': sum(1 for r in rets if in_p(r['start_s'])),
             'hoan_cat': sum(1 for r in rets if in_p(r.get('stored_s'))),
-            'hoan_tam': sum(1 for r in rets if in_p(r.get('stored_s')) and r['type'] == 'partial'),
-            'hoan_le': sum(1 for r in rets if in_p(r.get('stored_s')) and r['type'] == 'odd'),
+            'hoan_tam': sum(1 for r in rets if in_p(r.get('stored_s'))),
         },
         'chu_ky_phut': {
+            'nhap_cho_thang': stats([x / 60 for x in tr.pallet_lift_waits['nhap']]),
+            'xuat_cho_thang': stats([x / 60 for x in tr.pallet_lift_waits['xuat']]),
             'nhap_cho_xe_nang': stats([(r['picked_s'] - r['placed_s']) / 60 for r in inbound if r.get('picked_s') and r.get('placed_s') is not None]),
             'nhap_buffer_den_cat': stats([(r['stored_s'] - r['placed_s']) / 60 for r in inbound if r.get('stored_s') and r.get('placed_s') is not None]),
             'nhap_cho_o_buffer': stats([(r['placed_s'] - r['arrival_s']) / 60 for r in inbound if r.get('placed_s') is not None]),
@@ -547,8 +523,8 @@ def summarize(m, wall_s):
                    'lenh_cho_max': max((s[4] for s in m.samples), default=0)},
         'shuttle': shuttles, 'thang': lifts, 'xe_nang': forklifts,
         'tb_shuttle_chinh': {k: mean(main_sh, k) for k in ('lam_viec', 'cho', 'ranh')},
-        'tb_thang_nhap': {k: mean([x for x in lifts if x['loai'] == 'Thang nhập'], k) for k in ('lam_viec', 'cho', 'ranh')},
-        'tb_thang_xuat': {k: mean([x for x in lifts if x['loai'] == 'Thang xuất'], k) for k in ('lam_viec', 'cho', 'ranh')},
+        'tb_thang_nhap': {k: mean([x for x in lifts if x['loai'] == 'Thang nhập'], k) for k in ('lam_viec', 'chan', 'cho', 'ranh')},
+        'tb_thang_xuat': {k: mean([x for x in lifts if x['loai'] == 'Thang xuất'], k) for k in ('lam_viec', 'chan', 'cho', 'ranh')},
         'tb_xe_nang': {k: mean(forklifts, k) for k in ('lam_viec', 'cho', 'ranh')},
         'loi': {'shuttle': sum(sh.get('fault_count', 0) for sh in tr.shuttles.values()),
                 'thang': sum(lf.get('fault_count', 0) for lf in tr.lifts.values()),
@@ -600,7 +576,7 @@ def main():
     m = WarehouseModule(p, view=args.view)
     print(f"Module Kho tự động: {p['days']} ngày x {p['cycle_duration_s'] / 3600:g} giờ"
           f"{' (xem 3D, tua x' + str(p['view_speed_multiplier']) + ')' if args.view else ''}. Nhập {p['inbound_pallets_per_shift']} pallet/ca, "
-          f"xuất {requests_per_shift(p)} lệnh/ca ({p['outbound_full_per_shift']} bóc hết), hoàn hàng lẻ {p['odd_return_pallets_per_shift']}/ca, "
+          f"xuất {requests_per_shift(p)} lệnh/ca ({p['outbound_full_per_shift']} bóc hết), "
           f"tồn đầu {p['initial_stock_pallets']} pallet.", flush=True)
     import view_common as VC
     VC.stop_on_signals()

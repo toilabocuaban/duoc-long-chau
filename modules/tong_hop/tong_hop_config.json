@@ -2,12 +2,26 @@
     "_ghi_chu": {
         "muc_dich": "Chạy mô phỏng tổng (ghép 4 module) bằng mô hình toàn nhà máy controller.py. Thông số nghiệp vụ KHÔNG đặt ở đây: lấy từ docking_config.json, kho_config.json, sorting_config.json, van_chuyen_config.json để 1 nguồn dữ liệu duy nhất. Quy tắc: QUY_TAC_TONG_HOP.md.",
         "days": "Số ngày mô phỏng (mỗi ngày 1 ca, thời lượng ca lấy từ docking_config.json).",
-        "step_dt": "Bước tính khi chạy nhanh (giây). >= 0.25 để chu kỳ công nhân U1/U2/P1/Zone 05/bốc hàng lẻ tính theo thời gian (như Module 3, 4).",
+        "step_dt": "Bước tính khi chạy nhanh (giây). >= 0.25 để chu kỳ công nhân (hai khu bóc thùng, khu picking + đóng gói, bốc hàng lẻ) tính theo thời gian (như Module 3, 4).",
         "seed": "Hạt ngẫu nhiên cho thời gian thao tác và vận tốc đi bộ.",
-        "dat_nguong_dap_ung": "Một khâu ĐẠT khi tồn cuối ca không tăng dần VÀ đầu ra >= tỉ lệ này x kế hoạch (phần còn lại là hàng dở dang cuối kỳ)."
+        "dat_nguong_dap_ung": "Một khâu ĐẠT khi tồn cuối ca không tăng dần VÀ đầu ra >= tỉ lệ này x kế hoạch (phần còn lại là hàng dở dang cuối kỳ).",
+        "suc_chua_kho_pallet": "Số pallet tối đa trong kho tự động (tồn + đang cất). Kho thực tế chứa hơn 10.000 pallet. Khi đầy, dock dừng xếp pallet đi kho. null = không giới hạn. (config.json của mô hình tổng gốc dùng max_stored_inflight = 3400, không dùng cho mô phỏng tổng.)",
+        "view_days": "Xem 3D (file 31): số ca chạy.",
+        "view_speed_multiplier": "Xem 3D: tốc độ tua (1 = thời gian thực). x10 thì 1 ca 8 giờ mất khoảng 48 phút.",
+        "view_floor": "Xem 3D: 0 = dựng cả 4 tầng khu 4 tầng (mọi trạm, công nhân, AGV, rack, xe đẩy, kệ Kho 04 của 4 tầng). 1..4 = chỉ dựng đủ tầng đó, các tầng khác chỉ còn vỏ nhà, băng tải, xoắn ốc, cổng xuất. Mô phỏng luôn chạy đủ 4 tầng.",
+        "view_ty_le_hang_moi_tang": "Xem 3D, view_floor = 0: tỉ lệ model thùng / hộp thuốc được vẽ trong mỗi nhóm (1 rack của khu bóc thùng sau sorting / sau xuất kho / picking, 1 xe đẩy picking, bể thùng khu bóc thùng sau xuất kho của 1 tầng). Gazebo tốn khoảng 6,5 MB RAM cho mỗi model. 0.08 (cùng view_ty_le_thung_dock_sorting = 0.3) -> khoảng 2.270 model, 14 GB: máy 32 GB vẫn còn RAM cho Windows. 0.15 và 1 -> khoảng 3.000 model, 20 GB: máy 32 GB bị đứng. 1 -> 6.157 model, trên 40 GB. Thùng / hộp không được vẽ vẫn được mô phỏng và tính vào báo cáo.",
+        "view_ty_le_thung_dock_sorting": "Xem 3D: tỉ lệ model thùng được vẽ ở dock (374 thùng trên xe / pallet lẻ của 11 cửa) và băng tải sorting (480 thùng lẻ). 0.3 -> khoảng 260 model thay vì 854. 1 = vẽ hết. Thùng không được vẽ vẫn được mô phỏng.",
+        "view_gop_cong_nhan": "Xem 3D: true = mỗi công nhân là 1 model (thân, tay, 2 chân gộp lại; đi lại, mang hàng như cũ nhưng không cúi người, không vung tay chân). 144 công nhân: 144 model thay vì 576, bớt khoảng 2,7 GB RAM. false = 4 model cử động riêng."
     },
     "days": 10,
     "step_dt": 0.25,
     "seed": 20261128,
-    "dat_nguong_dap_ung": 0.98
+    "dat_nguong_dap_ung": 0.98,
+    "suc_chua_kho_pallet": 10000,
+    "view_days": 1,
+    "view_speed_multiplier": 30,
+    "view_floor": 0,
+    "view_ty_le_hang_moi_tang": 0.08,
+    "view_ty_le_thung_dock_sorting": 0.3,
+    "view_gop_cong_nhan": true
 }

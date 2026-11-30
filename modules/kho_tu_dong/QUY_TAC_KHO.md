@@ -11,10 +11,10 @@ thư viện và chạy nguyên các hàm xe nâng, thang nâng, shuttle, hoàn k
 |---|---|
 | **Bắt đầu (nhập)** | Pallet nằm trong ô buffer nhập kho (8 ô), do Module 1 giao |
 | **Bắt đầu (xuất)** | Lệnh xuất được đặt |
-| **Bắt đầu (hoàn)** | Zone 05 bắt đầu đưa pallet dư về cổng tầng |
+| **Bắt đầu (hoàn)** | Khu bóc thùng sau xuất kho bắt đầu đưa pallet dư về cổng tầng |
 | **Kết thúc (nhập, hoàn)** | Pallet đã được shuttle đặt vào ô kệ |
-| **Kết thúc (xuất)** | Pallet ra cổng xuất ở tầng 1 – 4 và được Zone 05 kéo đi |
-| **Không gồm** | Công việc của Zone 05 (bóc thùng, kéo/đẩy pallet bằng xe nâng tay) — thuộc Module 4 |
+| **Kết thúc (xuất)** | Pallet ra cổng xuất ở tầng 1 – 4 và được khu bóc thùng sau xuất kho kéo đi |
+| **Không gồm** | Công việc của khu bóc thùng sau xuất kho tự động (hạ thùng, kéo/đẩy pallet bằng xe nâng tay) — thuộc Module 4 |
 
 ## 2. Thông số đầu vào
 
@@ -24,11 +24,10 @@ thư viện và chạy nguyên các hàm xe nâng, thang nâng, shuttle, hoàn k
 | Nhập | Pallet đến buffer / ca `inbound_pallets_per_shift` | 280 (= 150 chẵn + 130 lẻ >10 từ Module 1) |
 | Xuất | Pallet bóc hết / ca `outbound_full_per_shift` | 300 |
 | Xuất | Tỉ lệ xuất tạm `partial_every` | 1/5 lệnh → 375 lệnh/ca (300 bóc hết + 75 xuất tạm) |
-| Xuất tạm | Thùng Zone 05 lấy / thùng trên pallet | 20 / 30 → 10 thùng hoàn kho |
-| Hoàn | Pallet hàng lẻ dư / ca `odd_return_pallets_per_shift` | 36 (= 120 pallet lẻ <10 × 30 thùng × 30% / 30) |
+| Xuất tạm | Thùng khu bóc thùng sau xuất kho hạ ra / thùng trên pallet | 20 / 30 → 10 thùng hoàn kho |
 | Tồn kho | Tồn đầu kỳ `initial_stock_pallets` | 3.000 pallet |
-| Khâu sau | Zone 05 kéo pallet khỏi cổng `gate_clear_s` | 40 s |
-| Khâu sau | Zone 05 bóc pallet xuất tạm `partial_return_after_s` | 600 s |
+| Khâu sau | Khu bóc thùng sau xuất kho kéo pallet khỏi cổng `gate_clear_s` | 40 s |
+| Khâu sau | Khu bóc thùng sau xuất kho hạ thùng pallet xuất tạm `partial_return_after_s` | 600 s |
 | Khâu sau | Kéo pallet hoàn ra chỗ chờ / đẩy vào cổng | 30 / 30 s |
 | Thiết bị | Vận tốc xe nâng / shuttle / thang | 1,8 / 1,0 / 0,6 m/s |
 | Thiết bị | Shuttle định vị / đổi hướng / nâng mâm | 5 / 5 / 2,5 s |
@@ -44,7 +43,6 @@ xuất phục vụ 4 tầng xuất), 10 shuttle (9 xe chính, mỗi tầng kệ 
 1. Pallet nhập đến cách nhau `thời gian ca / 280` ≈ 103 s. Nếu cả 8 ô đều có pallet, pallet phải chờ tại dock theo
    thứ tự đến (Docking bị chặn). Thời gian chờ này được báo cáo riêng.
 2. Lệnh xuất đặt cách nhau `thời gian ca / 375` ≈ 77 s. Lệnh thứ 3, 8, 13… (1/5) là xuất tạm.
-3. Pallet hàng lẻ hoàn kho đến cách nhau `thời gian ca / 36` = 800 s, luân phiên tầng 1 → 4 và 2 thang xuất.
 4. Mỗi ngày giống nhau. Mỗi đầu ca shuttle và xe nâng đã sạc đầy (quy tắc sạc đêm của mô hình tổng).
 
 ## 4. Nhập kho (xe nâng → thang nhập → shuttle)
@@ -64,7 +62,10 @@ xuất phục vụ 4 tầng xuất), 10 shuttle (9 xe chính, mỗi tầng kệ 
    - **Tầng kệ:** luân phiên tầng 1 → 9 theo số thứ tự pallet.
    - **Ô kệ:** theo danh sách ô cất của layout (`LAYOUT.job_slots`), xoay vòng.
 8. Shuttle của tầng được gọi với **ưu tiên cao** ngay khi xe nâng tới cổng, để chạy sẵn về gần thang. Shuttle nâng
-   mâm lấy pallet khỏi bàn đệm (lúc này cổng nhập được trả lại), chở tới ô, hạ mâm, rồi ra lối đi gần nhất.
+   mâm lấy pallet khỏi bàn đệm, chở tới ô, hạ mâm, rồi ra lối đi gần nhất.
+9. Bàn đệm tầng hoạt động độc lập với thang: cổng nhập được trả lại ngay khi pallet đã nằm trên bàn đệm. Thang chỉ phải
+   chờ khi bàn đệm của tầng đích đã đủ `inbound_buffer_slots` pallet (mặc định 1). Đặt `inbound_lift_waits_pickup`
+   = true để quay lại cách cũ (giữ cổng tới khi shuttle lấy pallet).
 
 ## 5. Xuất kho (shuttle → thang xuất → cổng tầng)
 
@@ -76,24 +77,22 @@ xuất phục vụ 4 tầng xuất), 10 shuttle (9 xe chính, mỗi tầng kệ 
 5. Xin **khoá thang xuất**. Thang lên tầng kệ, ổn định 2 s, nhận pallet (lúc này bàn đệm được trả lại), xuống tầng
    xuất, ổn định 2 s.
 6. Xin khoá góc chuyển, đưa pallet ra góc. Thang được trả lại. Xin khoá cổng, đưa pallet ra cổng.
-7. Pallet nằm ở cổng tới khi Zone 05 kéo đi (`gate_clear_s`). Cổng bận trong thời gian đó.
+7. Pallet nằm ở cổng tới khi khu bóc thùng sau xuất kho kéo đi (`gate_clear_s`). Cổng bận trong thời gian đó.
 8. **Xuất tạm:** lệnh xuất tạm chỉ áp dụng cho pallet còn đủ thùng. Nếu pallet lấy ra đã là pallet dư (ít thùng), nó
    được bóc hết và lượt xuất tạm dồn sang pallet đầy kế tiếp.
 
 ## 6. Hoàn kho (cổng tầng → thang xuất → shuttle)
 
-1. Pallet hoàn gồm 2 loại:
+1. Pallet hoàn chỉ có pallet xuất tạm:
    - Pallet xuất tạm còn 10 thùng, quay lại sau `partial_return_after_s`.
-   - Pallet hàng lẻ dư 30 thùng, theo tần suất ở mục 3.
-2. **Giai đoạn 1** (không giữ khoá nào của kho): Zone 05 kéo pallet ra chỗ chờ cạnh cổng (`return_stage_s`).
+2. **Giai đoạn 1** (không giữ khoá nào của kho): khu bóc thùng sau xuất kho kéo pallet ra chỗ chờ cạnh cổng (`return_stage_s`).
 3. Pallet chờ tại đây khi thang xuất đó đang có lệnh **xuất bóc hết**, tối đa 120 s. Hàng xuất được ưu tiên hơn hàng
    hoàn.
 4. **Giai đoạn 2:** xin khoá theo thứ tự cố định để không bị khoá chéo: bàn đệm tầng kệ → thang xuất → góc → cổng.
-   Zone 05 đẩy pallet vào cổng (`return_push_s`). Pallet qua góc, thang hạ xuống tầng xuất, nhận pallet, nâng lên tầng
+   Khu bóc thùng sau xuất kho đẩy pallet vào cổng (`return_push_s`). Pallet qua góc, thang hạ xuống tầng xuất, nhận pallet, nâng lên tầng
    kệ, chuyển sang bàn đệm.
 5. Shuttle của tầng lấy pallet và cất vào ô:
    - Pallet xuất tạm về đúng ô cũ.
-   - Pallet hàng lẻ vào tầng và ô xoay vòng.
 
    Pallet hoàn trở thành tồn kho và có thể được xuất lại sau.
 
@@ -102,12 +101,11 @@ xuất phục vụ 4 tầng xuất), 10 shuttle (9 xe chính, mỗi tầng kệ 
 | Hàm của mô hình tổng | Khi chạy riêng Module 2 | Khi gộp |
 |---|---|---|
 | `arrivals` (Docking giao pallet) | Pallet vào ô đều theo `inbound_pallets_per_shift` | Module 1 |
-| `requests` (lệnh xuất theo chỗ trống Zone 05) | Lệnh đều theo kế hoạch | Module 4 |
+| `requests` (lệnh xuất theo chỗ trống khu bóc thùng sau xuất kho) | Lệnh đều theo kế hoạch | Module 4 |
 | `_claim_z05_spot` / `_release_z05_spot` | Không giới hạn chỗ bóc; chọn tầng xoay vòng | Module 4 |
 | `_z05_pull_from_gate` | Chờ `gate_clear_s` rồi giải phóng cổng | Module 4 |
 | `z05_unpack_pallet` | Bóc hết: pallet rời hệ thống. Xuất tạm: chờ `partial_return_after_s` rồi gọi hàm hoàn kho thật | Module 4 |
 | `_z05_jack_transfer`, `_run_busy_worker`, `_z05_return_jack_home` | Chờ `return_stage_s` / `return_push_s` | Module 4 |
-| `odd_return_loop` | Pallet hàng lẻ dư đến đều theo `odd_return_pallets_per_shift` | Module 3/4 |
 
 Mọi hàm còn lại chạy nguyên bản: `agv_worker`, `_run_inbound_job`, `outbound_worker`, `_z05_return_partial_pallet`,
 `acquire_shuttle_lease`, `shuttle_async`, sạc pin, chọn cổng, khoá liên động.
@@ -126,8 +124,8 @@ Mọi hàm còn lại chạy nguyên bản: `agv_worker`, `_run_inbound_job`, `o
 | Tần suất vào / ra | Kế hoạch / giờ ca; sản lượng xong trong kỳ / giờ kỳ |
 | Chu trình nhập | Pallet vào ô buffer → shuttle đặt vào kệ |
 | Chu trình xuất | Đặt lệnh → pallet ra cổng tầng |
-| Chu trình hoàn | Zone 05 bắt đầu đưa về → shuttle đặt vào kệ |
-| Làm việc / Chờ / Rảnh | Theo bộ ghi của mô hình tổng (`report_exporter.SimulationTracker`): làm việc = đang chuyển động hoặc thao tác; chờ = có lệnh nhưng đợi thiết bị khác; rảnh = phần còn lại. Ba phần cộng lại 100% |
+| Chu trình hoàn | Khu bóc thùng sau xuất kho bắt đầu đưa về → shuttle đặt vào kệ |
+| Làm việc / Chờ / Rảnh | Theo bộ ghi của mô hình tổng (`report_exporter.SimulationTracker`): làm việc = đang chuyển động hoặc thao tác; chờ = có lệnh nhưng đợi thiết bị khác; rảnh = phần còn lại. Ba phần cộng lại 100%. Riêng thang tách thêm **Bị chặn** (đứng nhưng chưa nhận được việc khác: đang giữ pallet chờ ô góc, hoặc pallet còn trên bàn đệm nhập); Chờ của thang chỉ gồm đợi xe nâng đặt pallet và pallet đã ở bàn đệm xuất mà thang chưa tới. Không tính thời gian chờ Z05, chờ shuttle lấy hàng, xe nâng chờ cổng. Bốn phần cộng lại 100% |
 | Tồn cuối ca | Pallet nhập chưa cất xong / lệnh chưa ra cổng lúc hết ca |
 
 ## 10. Tiêu chí ĐẠT / KHÔNG ĐẠT
@@ -144,7 +142,7 @@ Mọi hàm còn lại chạy nguyên bản: `agv_worker`, `_run_inbound_job`, `o
 ## 11. Giả định và giới hạn
 
 - Bàn xoay đầu băng xích nhập mất 4 s (giả định có sẵn trong mô hình tổng).
-- Khâu sau không giới hạn số chỗ bóc. Thời gian Zone 05 là giả định (`gate_clear_s`, `partial_return_after_s`,
+- Khâu sau không giới hạn số chỗ bóc. Thời gian của khu bóc thùng sau xuất kho là giả định (`gate_clear_s`, `partial_return_after_s`,
   `return_*_s`), cần thay bằng kết quả Module 4 khi có.
 - Ô cất hàng chọn xoay vòng theo layout. Mô hình chưa tối ưu vị trí theo tần suất xuất (ABC).
 - Không mô phỏng sự cố ngẫu nhiên, bảo trì, kiểm kê.
@@ -170,5 +168,5 @@ Không có tọa độ nào khai báo trong module. Ô buffer lấy từ `config
 - Gồm kho 9 tầng (kệ, ray, shuttle, thang chuyển shuttle, trạm sạc), thang nhập/xuất với băng xích, bàn đệm từng tầng, cổng xuất 4 tầng, 2 xe nâng, pallet và thùng của pallet hoàn.
 - Model được lấy nguyên từ `warehouse.sdf` (`build_kho_world.py`, `modules/view_common.py`).
 - Chỉ dựng `view_stock_models` (450) pallet tồn đầu kỳ, tại đúng ô kệ của chúng. Đây là các pallet được xuất trước theo vào trước ra trước: 1 ca xuất 375 pallet. Phần tồn còn lại vẫn có trong mô phỏng nhưng không vẽ. Khối "illustrative_stock" của mô hình tổng (hàng minh họa tĩnh) không được đưa vào, để kệ hiện đúng hàng thật.
-- Pallet hoàn từ Zone 05 xuất hiện ở các tầng của nhà 4 tầng. Nhà 4 tầng thuộc Module 4 nên không có trong cảnh: pallet hoàn hiện lơ lửng ở cao độ tầng cho tới khi vào cổng.
+- Pallet hoàn từ khu bóc thùng sau xuất kho xuất hiện ở các tầng của nhà 4 tầng. Nhà 4 tầng thuộc Module 4 nên không có trong cảnh: pallet hoàn hiện lơ lửng ở cao độ tầng cho tới khi vào cổng.
 - Mô phỏng chỉ bắt đầu sau khi Gazebo dựng xong cảnh (`modules/wait_scene_loaded.sh`).

@@ -633,6 +633,17 @@ CONTINUOUS_MODE=bool(C.get('continuous_mode',False)) and (args.jobs is None) and
 STOP_REQUESTED=False
 WALL_START=time.monotonic()
 FREE_EVEN_PALLETS=asyncio.Queue()
+# The pallet models of the scene are a finite pool: a stored pallet keeps its model until it is unpacked. When the
+# stock grows (inbound > outbound) the pool runs dry and used to stop the docks building warehouse pallets. Without
+# Gazebo (or when only the poses of scene models are sent, run_tong_hop --view) the pool grows with unseen names.
+EXTEND_PALLET_POOL=bool(args.no_gz)
+_EXTRA_PALLET_SEQ=[0]
+def _take_even_pallet_model():
+    if not FREE_EVEN_PALLETS.empty() or not EXTEND_PALLET_POOL:return FREE_EVEN_PALLETS.get_nowait()
+    _EXTRA_PALLET_SEQ[0]+=1
+    name=f'pallet_x_{_EXTRA_PALLET_SEQ[0]}'
+    poses[name]=(0.,-17.,-5.,0.);last_tx_poses[name]=poses[name]
+    return name
 JOB_PALLET_MODEL={}
 JOB_BAY_IDX={}
 JOB_EVEN_SEQ={}
@@ -963,6 +974,12 @@ pickup_bays=[asyncio.Semaphore(1) for _ in INBOUND_PICKUP_SLOTS]
 pickup_maneuver_lock=asyncio.Lock()
 in_ports=[asyncio.Lock() for _ in range(2)];out_ports=[asyncio.Lock() for _ in range(2)]
 in_port_waiting=[0,0]
+# Level buffer of an inbound port: one per (port, level), `inbound_buffer_slots` pallets each.
+_IN_BUFFER_SLOTS={}
+def _in_level_buffer(port,level):
+    if (port,level) not in _IN_BUFFER_SLOTS:
+        _IN_BUFFER_SLOTS[(port,level)]=asyncio.Semaphore(max(1,int(C.get('inbound_buffer_slots',1))))
+    return _IN_BUFFER_SLOTS[(port,level)]
 def _pick_inbound_port(preferred):
     p0=preferred%2;p1=1-p0
     if not in_ports[p0].locked() and in_port_waiting[p0]==0:return p0
@@ -1005,6 +1022,8 @@ async def drive_async(i,target,height=.02,payload=None,pickup=None):
                 break
         if compatible_all:
             break
+        # Once the run is stopping engine.until returns at once without yielding: leave instead of spinning forever.
+        if STOP_REQUESTED or not engine.running:raise asyncio.CancelledError()
         await engine.until(scheduler.time+.1)
     reservations[i]=plan
     t_leg0=scheduler.time;start_xy=start[:2]
@@ -1122,7 +1141,7 @@ async def arrivals(total):
             nonlocal odd_claimed
             odd_claimed+=1
         def _can_even():
-            if FREE_EVEN_PALLETS.empty() or stored.qsize()>=MAX_STORED_INFLIGHT:
+            if (FREE_EVEN_PALLETS.empty() and not EXTEND_PALLET_POOL) or stored.qsize()>=MAX_STORED_INFLIGHT:
                 return False
             if even_released is not None and even_claimed>=even_released:
                 return False
@@ -1196,7 +1215,7 @@ async def arrivals(total):
                         odd_idx=odd_pallet_seq;odd_pallet_seq+=1
                 event(job_id,'INBOUND_ARRIVAL',dock=dock_id)
                 if flow=='even':
-                    p_model=FREE_EVEN_PALLETS.get_nowait()
+                    p_model=_take_even_pallet_model()
                     JOB_PALLET_MODEL[job_id]=p_model
                     JOB_BAY_IDX[job_id]=slot_idx
                     JOB_EVEN_SEQ[job_id]=even_idx
@@ -1388,6 +1407,7 @@ async def _run_inbound_job(lane,job,parked):
     traffic_held=False
     pm_held=False
     downstream_started=False
+    level_buf=None;buf_held=False
     try:
         traffic=dock_flow.gate.agv(agv_span);await traffic.__aenter__()
         traffic_held=True
@@ -1447,9 +1467,14 @@ async def _run_inbound_job(lane,job,parked):
         in_lift_wait=max(0.0,t_pw1-t_pw0)
         tracker.record_agv_leg(f'agv_{lane}',0.0,True,0.0,wait_s=in_lift_wait)
         tracker.record_lift_wait(il,in_lift_wait)
-        if t_pw1>t_pw0:
-            tracker.record_lift_wait_span(il,t_pw0,t_pw1)
         tracker.record_stage_wait('agv_to_in_lift',in_lift_wait)
+        # The lift only starts when the buffer of the target level has room. Taken before the shuttle is called, so a
+        # later pallet of this level can never hold the shuttle the pallet already on the buffer is waiting for.
+        level_buf=_in_level_buffer(port_idx,level)
+        t_lb0=scheduler.time
+        await level_buf.acquire();buf_held=True
+        if scheduler.time>t_lb0:
+            tracker.record_lift_blocked_span(il,t_lb0,scheduler.time)
         prep_wait_box=[0.0]
         prep_done_box=[None]
         lease_box=[None]
@@ -1484,6 +1509,7 @@ async def _run_inbound_job(lane,job,parked):
             tracker.record_lift_leg(il,abs(z_dn0-.3),max(0.0,t_dn1-t_dn0),t_start=t_dn0,t_end=t_dn1)
         lift_ready=asyncio.create_task(lift_down())
         await lift_ready  # interlock: lift at floor level and settled before approaching the chain
+        tracker.pallet_lift_waits['nhap'].append(max(0.0,scheduler.time-t_pw0))
         await follow_async(job,lane,gate[-1:],.2,p)
         event(job,'AGV_HANDOVER_CHAIN',agv=lane+1)
         agv_load[lane]=None;pickups[lane]=p
@@ -1541,6 +1567,12 @@ async def _run_inbound_job(lane,job,parked):
             tracker.record_lift_leg(il,abs(z-z_up0),max(0.0,t_lc1-t_lc0),t_start=t_lc0,t_end=t_lc1)
             tracker.finish_lift_task(il)
             event(job,'INPUT_BUFFER_RECEIVE')
+            # The buffer works independently of the lift: the port is free again as soon as the pallet is on it.
+            # inbound_lift_waits_pickup = true keeps the port until the shuttle has taken the pallet.
+            waits_pickup=bool(C.get('inbound_lift_waits_pickup',False))
+            buffer_taken=False
+            if not waits_pickup:
+                in_ports[port_idx].release()
             try:
                 await ready
                 s=lease_box[0].sid
@@ -1562,10 +1594,11 @@ async def _run_inbound_job(lane,job,parked):
                 )
                 await shuttle_async(s,inp['buffer'],z)
                 await deck_async(s,p,.12)
-                in_ports[port_idx].release()
-                t_rel=scheduler.time
-                if t_rel>t_lc1:
-                    tracker.record_lift_wait_span(il,t_lc1,t_rel)
+                level_buf.release();buffer_taken=True
+                if waits_pickup:
+                    in_ports[port_idx].release()
+                    if scheduler.time>t_lc1:
+                        tracker.record_lift_blocked_span(il,t_lc1,scheduler.time)
                 await shuttle_async(s,slot,z,p)
                 await deck_async(s,p,-.06)
                 access=(slot[0],min(LAYOUT.data['road_y'],key=lambda yy:abs(yy-slot[1])))
@@ -1574,6 +1607,8 @@ async def _run_inbound_job(lane,job,parked):
                 event(job,'PALLET_STORED',slot=sid)
                 stored_count+=1;inbound_active-=1;await stored.put((job,level,sid,port_idx,p))
             finally:
+                if not buffer_taken:
+                    level_buf.release()
                 if lease_box[0] is not None:
                     await lease_box[0].release(lease_tok)
         downstream_started=True
@@ -1582,6 +1617,8 @@ async def _run_inbound_job(lane,job,parked):
         tracker.finish_agv_task(f'agv_{lane}',scheduler.time)
         return next_job,parked
     finally:
+        if buf_held and not downstream_started:
+            level_buf.release()
         if not downstream_started and 'ready' in locals():
             try:
                 await ready
@@ -1635,33 +1672,8 @@ ODD_SPOT_LOCKS=[asyncio.Lock() for _ in LOOSE_SPOTS] or [asyncio.Lock()]
 LOOSE_PALLETS=int(C.get('loose_pallets',0)) if LOOSE_SPOTS else 0
 LOOSE_PER=int(C.get('loose_cartons_per_pallet',0))
 ODD_PALLET_HEIGHT_M=float((C.get('odd_pallet_size') or [1.2,1.0,1.7])[2])
-loose_stats={'pallets_unpacked':0,'cartons_on_belt':0,'cartons_delivered':0,'per_floor':{},'shared_picks':0,
-             'cartons_returned':0,'return_pallets':0}
+loose_stats={'pallets_unpacked':0,'cartons_on_belt':0,'cartons_delivered':0,'per_floor':{},'shared_picks':0}
 
-# ---- Odd-carton return to the automated warehouse.
-# odd_return_ratio of the odd (loose) cartons sent up the belts are not unpacked at the floor's sorting heads:
-# they are collected per floor; when odd_return_cartons_per_pallet are waiting and the Zone 05 workers of that
-# floor have finished the warehouse pallets (no busy unpack spot), a worker stacks them on an empty pallet at a
-# Zone 05 spot (odd_return_stack_carton_s per carton). The pallet goes back into Kho 01 like a Z05 partial return
-# (outfeed -> output lift -> shuttle) and is stock that later outbound requests send to Zone 05 again.
-ODD_RETURN_RATIO=max(0.0,min(1.0,float(C.get('odd_return_ratio',0.0) or 0.0)))
-ODD_RETURN_PER=max(1,int(C.get('odd_return_cartons_per_pallet',30)))
-ODD_RETURN_JOB_BASE=900000
-ODD_RETURN_PENDING={f:0 for f in LG.floors()}
-_ODD_RETURN_STATE={'cond':None,'carton_seq':{},'pallet_seq':0}
-
-def _odd_return_cond():
-    if _ODD_RETURN_STATE['cond'] is None:_ODD_RETURN_STATE['cond']=asyncio.Condition()
-    return _ODD_RETURN_STATE['cond']
-
-def odd_carton_is_returned(floor,branch=0):
-    """Exactly odd_return_ratio of the cartons sent to each floor (and to each sorting branch of it), spread evenly
-    (e.g. 3 of every 10 at 30%). Counted per floor + branch: one sequence over all cartons aliases with the 4-floor /
-    6-branch round robin (floors 2 and 4 got twice the returns of floors 1 and 3)."""
-    if ODD_RETURN_RATIO<=0:return False
-    key=(floor,branch%max(1,len(LG.BRANCHES)))
-    seq=_ODD_RETURN_STATE['carton_seq'];k=seq.get(key,0);seq[key]=k+1
-    return int((k+1)*ODD_RETURN_RATIO+1e-9)>int(k*ODD_RETURN_RATIO+1e-9)
 LOOSE_SPOT_FREE=[asyncio.Semaphore(1) for _ in LOOSE_SPOTS]
 _LOOSE_SPOT_ORDER=sorted(
     range(len(LOOSE_SPOTS)),
@@ -1831,9 +1843,8 @@ async def loose_worker(k):
         dest=LG.floors()[loose_stats['cartons_on_belt']%len(LG.floors())]
         branch=loose_stats['cartons_on_belt']//len(LG.floors())
         loose_stats['cartons_on_belt']+=1
-        returned=odd_carton_is_returned(dest,branch)
-        loose_event('CARTON_ON_BELT',carton=n,pallet=p['job'],floor=dest,operator=k,returned=returned)
-        background_tasks.append(asyncio.create_task(carton_trip(n,dest,branch,returned=returned)))
+        loose_event('CARTON_ON_BELT',carton=n,pallet=p['job'],floor=dest,operator=k)
+        background_tasks.append(asyncio.create_task(carton_trip(n,dest,branch)))
         await LOOSE_POOL.done(s)
 
 def loose_event(state,**extra):
@@ -1976,6 +1987,15 @@ async def pallet_pick_supervisor_loop():
 
 U1_PHASES=(.15,.10,.15,.20,.12,.10,.08,.10)
 
+def _units_per_carton(models):
+    """Units (lọ/hộp) handled one by one per carton. units_per_carton not set = the box models of the scene."""
+    return int(C.get('units_per_carton') or models)
+
+async def _wait_extra_units(models,seconds_per_unit):
+    """3D view: only `models` boxes are animated, the worker spends the time of the other units standing at the desk."""
+    extra=_units_per_carton(models)-models
+    if extra>0:await engine.until(scheduler.time+extra*seconds_per_unit)
+
 _U1_PACE_T={}
 
 async def _u1_operator_cycle(floor,branch,carton,rack_pose,rack_idx,trolley_slot,tray_slot=0):
@@ -1994,7 +2014,7 @@ async def _u1_operator_cycle(floor,branch,carton,rack_pose,rack_idx,trolley_slot
     med_offset=tray_slot*med_count
     med_names=[f'u1_med_{floor}_{branch}_{rack_idx}_{med_offset+m}' for m in range(med_count)]
     if args.fast and getattr(args,'step_dt',None) and args.step_dt>=0.25:
-        total_dur=open_s+med_count*pick_s+sum(U1_PHASES[:7])*pick_s
+        total_dur=open_s+_units_per_carton(med_count)*pick_s+sum(U1_PHASES[:7])*pick_s
         base_t=max(scheduler.time,_U1_PACE_T.get((floor,branch),scheduler.time))
         tgt_t=base_t+total_dur
         _U1_PACE_T[(floor,branch)]=tgt_t
@@ -2059,6 +2079,7 @@ async def _u1_operator_cycle(floor,branch,carton,rack_pose,rack_idx,trolley_slot
         loose_event('MED_BOX_PLACED_IN_TRAY',carton=carton,med_box=m_name,box_index=m,floor=floor,branch=branch)
         await phase(d[6],y=sy,bend=0.,arm=0.,walk=True)
         await phase(d[7],yaw=syaw)
+    await _wait_extra_units(med_count,pick_s)
     # 3. Pick up the empty carton shell and place it into the adjacent U1 Trolley
     t_pose=LG.u1_trolley_pose(floor,branch)
     target_in_trolley=LG.trolley_carton_pose(t_pose,trolley_slot)
@@ -2429,21 +2450,10 @@ async def u1_agv_swap_cycle(floor,branch,full_rack,meds_on_rack,store_cell,next_
         await pool.release(agv_id)
     loose_event('AGV_REPLACEMENT_RACK_READY',floor=floor,branch=branch,rack=next_rack)
 
-async def carton_trip(name,dest,branch,returned=False):
+async def carton_trip(name,dest,branch):
     b=branch%len(LG.BRANCHES)
     pts=LG.route(dest,poses[name][0],b)
     await follow_path(name,pts,C['carton_conveyor_speed'])
-    if returned:
-        # Not unpacked on this floor: set aside for an odd-return pallet back to the automated warehouse.
-        send({name:(0.,0.,-5.,0.)},transmit=not args.fast)
-        FREE_CARTONS.put_nowait(name)
-        if CONTINUOUS_MODE:SLOT_COORD.wake_all()
-        loose_stats['cartons_returned']+=1
-        loose_event('ODD_CARTON_SET_ASIDE',carton=name,floor=dest,branch=b)
-        async with _odd_return_cond():
-            ODD_RETURN_PENDING[dest]+=1
-            _odd_return_cond().notify_all()
-        return
     # Stop at the sorting-belt end, then worker opens carton and places yellow medicine boxes into the hollow blue tray on the U1 rack.
     loose_event('CARTON_WAITING_UNPACK',carton=name,floor=dest,branch=b)
     u1_wkey=f'u1_{dest}_{b}'
@@ -2727,8 +2737,10 @@ async def _u2_operator_cycle(floor,u2_idx,carton,rack_pose,rack_idx,trolley_slot
     med_count=int(C.get('u2_med_boxes_per_carton',LG.U1_MED_PER_CARTON))
     med_offset=tray_slot*med_count
     med_names=[f'u2_med_{floor}_{u2_idx}_{rack_idx}_{med_offset+m}' for m in range(med_count)]
+    # u2_workers_per_station: N workers share one U2 station (same rack / trolley), so one carton takes 1/N of the time.
+    n_workers=max(1,int(C.get('u2_workers_per_station') or 1))
     if args.fast and getattr(args,'step_dt',None) and args.step_dt>=0.25:
-        total_dur=open_s+med_count*pick_s+sum(U1_PHASES[:7])*pick_s
+        total_dur=(open_s+_units_per_carton(med_count)*pick_s+sum(U1_PHASES[:7])*pick_s)/n_workers
         base_t=max(scheduler.time,_U2_PACE_T.get((floor,u2_idx),scheduler.time))
         tgt_t=base_t+total_dur
         _U2_PACE_T[(floor,u2_idx)]=tgt_t
@@ -2791,6 +2803,7 @@ async def _u2_operator_cycle(floor,u2_idx,carton,rack_pose,rack_idx,trolley_slot
         loose_event('U2_MED_BOX_PLACED_IN_TRAY',carton=carton,med_box=m_name,box_index=m,floor=floor,u2_station=u2_idx)
         await phase(d[6],x=sx,y=sy,bend=0.,arm=0.,walk=True)
         await phase(d[7],yaw=syaw)
+    await _wait_extra_units(med_count,pick_s/n_workers)
     # 3. Pick up the empty carton shell from the floor and place it into the adjacent U2 Trolley
     t_pose=LG.u2_trolley_pose(floor,u2_idx)
     target_in_trolley=LG.trolley_carton_pose(t_pose,trolley_slot)
@@ -2946,7 +2959,7 @@ async def _p1_operator_cycle(floor,st_idx,carton,rack_idx,tray_slot=0):
     med_offset=tray_slot*med_count
     med_names=[f'p1_med_{floor}_{st_idx}_{med_offset+m}' for m in range(med_count)]
     if args.fast and getattr(args,'step_dt',None) and args.step_dt>=0.25:
-        total_dur=(med_count+2)*sum(U1_PHASES[:5])*pick_s
+        total_dur=_p1_pack_carton_s() or (_units_per_carton(med_count)+2)*sum(U1_PHASES[:5])*pick_s
         base_t=max(scheduler.time,_P1_PACE_T.get((floor,st_idx),scheduler.time))
         tgt_t=base_t+total_dur
         _P1_PACE_T[(floor,st_idx)]=tgt_t
@@ -3007,6 +3020,11 @@ async def _p1_operator_cycle(floor,st_idx,carton,rack_idx,tray_slot=0):
         await phase(d[3],bend=.26,arm=.82,carry_item=m_name)
         await phase(d[4],item_to=(m_name,target_in_c))
         loose_event('P1_MED_BOX_PACKED',floor=floor,p1_station=st_idx,carton=carton,med_box=m_name,box_index=m)
+    pack_s=_p1_pack_carton_s()
+    if pack_s:   # 3D view: wait for the rest of the carton time after the animated box
+        rest=pack_s-(med_count+2)*sum(U1_PHASES[:5])*pick_s
+        if rest>0:await engine.until(scheduler.time+rest)
+    else:await _wait_extra_units(med_count,sum(U1_PHASES[:5])*pick_s)
     # 3. Move packed carton aside onto the desk, keeping medicine boxes inside until destination
     aside_yaw=math.atan2(aside_c_pose[1]-sy,aside_c_pose[0]-sx)
     await phase(d[0],yaw=desk_yaw,bend=.25,arm=.85)
@@ -3022,6 +3040,27 @@ async def _p1_operator_cycle(floor,st_idx,carton,rack_idx,tray_slot=0):
 
 _P1_DEMAND_COUNT={}
 
+def _p1_pack_carton_s():
+    """P1 packs units_per_pack_carton units from the AGV rack into one carton. None = not set (former timing)."""
+    units=C.get('units_per_pack_carton')
+    if not units:return None
+    return int(units)*float(C['p1_pack_unit_s'])+float(C.get('p1_carton_handle_s') or 0)
+
+async def _p1_take_units(floor,st_idx,st,row_sem,p1_wkey):
+    """Take one packing carton's units off the rack at the desk (P1_PER_RACK totes x units_per_carton). A rack that
+    runs out in the middle of a carton is exchanged first. Returns the tote position the carton is picked from."""
+    per_rack=P1_PER_RACK*_units_per_carton(1)
+    need=int(C['units_per_pack_carton'])
+    left=st.get('rack_units',per_rack)
+    while need>left and p1_running:
+        need-=left
+        await _p1_do_rack_swap(floor,st_idx,st,row_sem,p1_wkey)
+        left=per_rack
+    tote=min(P1_PER_RACK-1,max(0,per_rack-left)*P1_PER_RACK//per_rack)
+    st['rack_units']=max(0,left-need)
+    st['rack_remaining']=[tote] if st['rack_units'] else []
+    return tote
+
 async def p1_operator_cycle(floor,st_idx,*args,**kwargs):
     # P1 order demand (p1_cartons_per_station_per_shift): carton k of a station is released at k x (shift / demand)
     # within its shift. Not set = continuous packing (capacity), the former behaviour.
@@ -3030,7 +3069,7 @@ async def p1_operator_cycle(floor,st_idx,*args,**kwargs):
         k=_P1_DEMAND_COUNT.get((floor,st_idx),0);_P1_DEMAND_COUNT[(floor,st_idx)]=k+1
         shift_s=float(C.get('cycle_duration_s',28800) or 28800)
         day,j=divmod(k,int(demand))
-        await engine.until(day*shift_s+j*shift_s/float(demand))
+        await engine.until(day*shift_s+j*(shift_s-float(C.get('last_order_before_end_s') or 0))/float(demand))
     return await _run_busy_worker(LG.p1_worker_id(floor,st_idx),f'p1_{floor}_{st_idx}',_p1_operator_cycle(floor,st_idx,*args,**kwargs))
 
 def _take_k04_stock(floor,st_idx):
@@ -3132,6 +3171,7 @@ async def _p1_do_rack_swap(floor,st_idx,st,row_sem,p1_wkey):
     st['active_rack_idx']=next_rack_idx
     st['empty_cell']=spare_cell
     st['rack_remaining']=list(range(P1_PER_RACK))
+    st.pop('rack_units',None)   # full rack again
     st['rack_swaps']+=1
 
 async def p1_station_loop(floor,st_idx):
@@ -3156,7 +3196,10 @@ async def p1_station_loop(floor,st_idx):
             if not p1_running or not st['trolley_remaining'] or not st['rack_remaining']:
                 break
             carton=st['trolley_remaining'].pop(0)
-            tray_slot=st['rack_remaining'].pop(0)
+            if C.get('units_per_pack_carton'):
+                tray_slot=await _p1_take_units(floor,st_idx,st,row_sem,p1_wkey)
+            else:
+                tray_slot=st['rack_remaining'].pop(0)
             await p1_operator_cycle(floor,st_idx,carton,st['active_rack_idx'],tray_slot=tray_slot)
             st['cartons_packed']+=1
             # Call P1 AGV ONLY when the entire rack (all 4 trays / 12 boxes) or full 5-carton trolley is empty.
@@ -3297,66 +3340,11 @@ async def _z05_pull_from_gate(floor,preferred_worker,gate_xy,spot_xy,pallet_mode
         async with _z05_jack_cond():
             _z05_jack_cond().notify_all()
 
-async def _claim_z05_spot_after_floor_work(floor,zone,max_wait_s=1800.0):
-    """Claim an unpack spot of `zone` on `floor` once no warehouse pallet is being unpacked on that floor
-    (Zone 05 workers finish the warehouse pallets first). After max_wait_s any free spot of the zone is taken,
-    so the return never starves when warehouse pallets keep arriving."""
-    t0=scheduler.time
-    n_s=len(UNPACK_SPOTS[zone])
-    while not STOP_REQUESTED:
-        floor_busy=any(Z05_SPOT_BUSY[(floor,z,s)] for z in range(len(UNPACK_SPOTS)) for s in range(len(UNPACK_SPOTS[z])))
-        if not floor_busy or scheduler.time-t0>=max_wait_s:
-            for sx in range(n_s):
-                if not Z05_SPOT_BUSY[(floor,zone,sx)]:
-                    Z05_SPOT_BUSY[(floor,zone,sx)]=True
-                    return sx
-        await engine.until(scheduler.time+5.0)
-    return None
-
-async def odd_return_loop(floor):
-    """Builds odd-return pallets of ODD_RETURN_PER cartons on `floor` and sends them back into Kho 01."""
-    z0=LG.LEVELS[floor-1]
-    stack_s=max(0.0,float(C.get('odd_return_stack_carton_s',5.0)))
-    zone=floor%len(UNPACK_SPOTS)
-    while not STOP_REQUESTED:
-        async with _odd_return_cond():
-            await _odd_return_cond().wait_for(lambda:ODD_RETURN_PENDING[floor]>=ODD_RETURN_PER or STOP_REQUESTED)
-            if STOP_REQUESTED:return
-            ODD_RETURN_PENDING[floor]-=ODD_RETURN_PER
-        zone=(zone+1)%len(UNPACK_SPOTS)
-        sx=await _claim_z05_spot_after_floor_work(floor,zone)
-        if sx is None:return
-        spot_xy=UNPACK_SPOTS[zone][sx]
-        p_model=await FREE_EVEN_PALLETS.get()
-        cartons=_alloc_z05_cartons(floor,ODD_RETURN_PER)
-        stack=LG.z05_stack_positions(spot_xy,floor,ODD_RETURN_PER)
-        send({p_model:(spot_xy[0],spot_xy[1],z0,0.)},transmit=not args.fast)
-        _ODD_RETURN_STATE['pallet_seq']+=1;k=_ODD_RETURN_STATE['pallet_seq']
-        job=ODD_RETURN_JOB_BASE+k
-        loose_event('ODD_RETURN_PALLET_START',job=job,floor=floor,zone=zone,spot=sx,cartons=ODD_RETURN_PER)
-        w_idx=await _pick_z05_worker(floor,zone)
-        Z05_JACK_PENDING[(floor,w_idx)]+=1
-        try:
-            async with Z05_WORKER_LOCKS[(floor,w_idx)]:
-                async def _stack_cartons():
-                    for c,pos in zip(cartons,stack):
-                        await engine.until(scheduler.time+stack_s)
-                        send({c:pos},transmit=not args.fast)
-                await _run_busy_worker(LG.z05_worker_id(floor,w_idx),f'z05_{floor}_{w_idx}',_stack_cartons())
-        finally:
-            Z05_JACK_PENDING[(floor,w_idx)]=max(0,Z05_JACK_PENDING[(floor,w_idx)]-1)
-            async with _z05_jack_cond():
-                _z05_jack_cond().notify_all()
-        level=k%len(C['storage_levels']);sid=LAYOUT.job_slots[k%len(LAYOUT.job_slots)]
-        loose_stats['return_pallets']+=1
-        loose_event('ODD_RETURN_PALLET_READY',job=job,floor=floor,zone=zone,cartons=ODD_RETURN_PER,level=level+1,slot=sid)
-        await _z05_return_partial_pallet(floor,zone,spot_xy,sx,p_model,p_model,list(zip(cartons,stack)),job,level,sid,zone,
-                                         ret_label='Hoàn kho (Hàng lẻ dư)')
-
-async def _z05_return_partial_pallet(floor,zone,spot_xy,spot_idx,pallet_model,deck,leftover_items,job,level,sid,lane,ret_label='Hoàn kho (Hàng dư Z05)'):
+async def _z05_return_partial_pallet(floor,zone,spot_xy,spot_idx,pallet_model,deck,leftover_items,job,level,sid,lane):
     """Stage leftover pallet beside the output gate first (no lift lock held), then acquire strict
     lock order (buf -> port -> corner -> gate -> worker), push onto the 2-slot outfeed roller, release
     roller & lift locks as soon as each slot clears, and return empty jack home in the background."""
+    ret_label='Hoàn kho (Hàng dư Z05)'
     fl0=floor-1;z0=LG.LEVELS[fl0];oz=z0+.3
     out=LAYOUT.data['ports']['out'][zone];ox,oy=out['lift'];bx,by=out['buffer'];ol=f'out_lift_{zone}'
     z=C['storage_levels'][level]
@@ -3501,8 +3489,7 @@ async def _z05_return_partial_pallet(floor,zone,spot_xy,spot_idx,pallet_model,de
                             **{c:(spot_xy[0],spot_xy[1],-5,0) for c,_ in leftover_items},
                             pallet_model:(slot_pt[0],slot_pt[1],z,0.),
                         },transmit=not args.fast)
-                        event(job,'PALLET_RETURNED_TO_STORAGE',slot=sid,remaining_cartons=len(leftover_items),
-                              odd_return=ret_label=='Hoàn kho (Hàng lẻ dư)')
+                        event(job,'PALLET_RETURNED_TO_STORAGE',slot=sid,remaining_cartons=len(leftover_items))
                         if len(leftover_items)<int(C.get('z05_cartons_per_pallet',LG.Z05_CARTONS_PER_PALLET)):
                             PALLET_CARTONS[pallet_model]=len(leftover_items)
                         else:
@@ -3782,7 +3769,7 @@ async def requests(total):
         n_days=max(1,int(round(CYCLE_DURATION_S/shift_s))) if CYCLE_DURATION_S>0 else 1
         for d in range(n_days):
             for j in range(n):
-                await engine.until(d*shift_s+j*shift_s/n)
+                await engine.until(d*shift_s+j*(shift_s-float(C.get('last_order_before_end_s') or 0))/n)
                 if STOP_REQUESTED:return
                 is_partial_req=partial_enabled and request%every==(2%every)
                 REQ_IS_PARTIAL[request]=is_partial_req
@@ -3835,11 +3822,7 @@ async def outbound_worker(worker):
         wh_rec=None
         try:
             if CONTINUOUS_MODE:
-                t_claim0=scheduler.time
                 claimed=await _claim_z05_spot(worker)
-                t_claim1=scheduler.time
-                if t_claim1>t_claim0:
-                    tracker.record_lift_wait_span(f'out_lift_{worker}',t_claim0,t_claim1)
                 if claimed is None or STOP_REQUESTED:return
                 target_floor,claimed_spot_idx=claimed
             job,level,sid,lane,p=await stored.get()
@@ -3871,7 +3854,6 @@ async def outbound_worker(worker):
                 try:
                     t_req_q=REQ_QUEUE_T.pop(request,None)
                     pre_lift_wait=max(0.0,t_bw1-t_req_q) if t_req_q is not None else 0.0
-                    t_ol_cmd0=min(t_req_q,t_bw0) if t_req_q is not None else t_bw0
                     t_shw=scheduler.time
                     async with acquire_level_shuttle(level) as s:
                         t_sh1=scheduler.time
@@ -3903,8 +3885,8 @@ async def outbound_worker(worker):
                     try:
                         t_ol0=scheduler.time
                         port_wait=max(0.0,t_ol0-t_port_w0)
-                        if t_ol0>t_ol_cmd0:
-                            tracker.record_lift_wait_span(ol,t_ol_cmd0,t_ol0)
+                        if t_ol0>t_port_w0:
+                            tracker.record_lift_wait_span(ol,t_port_w0,t_ol0)
                         total_lift_wait=pre_lift_wait+port_wait
                         tracker.record_lift_wait(ol,total_lift_wait)
                         tracker.record_stage_wait('out_req_to_lift',total_lift_wait)
@@ -3917,6 +3899,7 @@ async def outbound_worker(worker):
                             tracker.record_lift_fault(ol,str(exc))
                             tracker.finish_warehouse_process(wh_rec,scheduler.time,extra_lift_wait_s=port_wait,fault_count_add=1)
                             raise
+                        tracker.pallet_lift_waits['xuat'].append(max(0.0,scheduler.time-t_port_w0))
                         event(job,'OUTPUT_CABIN_TRANSFER')
                         await engine.move({p:(ox,oy,z,0)},1)
                         # Pallet has cleared the tier buffer conveyor into the lift cabin.
@@ -3935,7 +3918,7 @@ async def outbound_worker(worker):
                         t_gw1=scheduler.time
                         corner_held=True
                         if t_gw1>t_gw0:
-                            tracker.record_lift_wait_span(ol,t_gw0,t_gw1)
+                            tracker.record_lift_blocked_span(ol,t_gw0,t_gw1)
                         event(job,'OUTPUT_GATE_TRANSFER')
                         await engine.move({p:tuple(out['corner'])+(oz,0)},1)
                         t_ol1=scheduler.time
@@ -4169,8 +4152,6 @@ async def main():
     p1_running=True
     p1_tasks=[asyncio.create_task(p1_station_loop(f,st_idx)) for f in LG.floors() for st_idx in range(len(LG.P1_STATIONS))]
     if LOOSE_SPOTS:background_tasks.extend(asyncio.create_task(loose_worker(k)) for k in range(len(LG.OPERATORS)))
-    if LOOSE_SPOTS and ODD_RETURN_RATIO>0:   # one odd-return pallet builder per floor
-        background_tasks.extend(asyncio.create_task(odd_return_loop(f)) for f in LG.floors())
     if not args.fast:
         background_tasks.append(asyncio.create_task(station_workers_ambient_loop()))
         background_tasks.append(asyncio.create_task(pallet_pick_supervisor_loop()))
@@ -4352,7 +4333,7 @@ async def main():
                 'cycle_duration_limit_s':CYCLE_DURATION_S,'continuous_mode':CONTINUOUS_MODE,'stop_reason':stop_reason['text'],
                 'excel_report':excel_paths,'report_summary':report_summary,
                 'mode':'Concurrent CAD constrained kinematic','demo_duration_s':scheduler.time,'wall_duration_s':wall_elapsed}
-        (ROOT/'validation.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
+        (ROOT/'validation.json').write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding='utf-8')
         (ROOT/'cad-route-log.json').write_text(json.dumps(list(shuttle_route_log)))
         if _EVENTS_FP is not None and not _EVENTS_FP.closed:
             _EVENTS_FP.flush()

@@ -5,7 +5,6 @@ unchanged (same coordinates, AGV path network + time-window traffic, battery rul
   carton_trip (U1 part) / u1_*_cycle      U1 worker unpacks a carton into the tote rack; AGV swaps rack (c, d) and trolley (a, b)
   _z05_pull_from_gate / z05_unpack_pallet Zone 05 pulls the warehouse pallet off the floor gate and unpacks it
   z05_worker_loop / u2_carton_trip        Zone 05 workers bring cartons to U2; U2 unpacks; AGV swaps rack (c, d) and trolley (a, b)
-  odd_return_loop                         left-over odd cartons of each floor are stacked on a pallet for the warehouse
   p1_station_loop                         P1 picking & packing; AGV brings goods racks (e) and trolleys of empty cartons (f)
 Only the hand-over points to the neighbour modules are replaced:
   Module 3 (Sorting) -> a carton appears at the head of its sorting branch (no belt travel)
@@ -52,6 +51,15 @@ def load_config(path=DEFAULT_CONFIG, overrides=None):
     for key in ('days', 'cycle_duration_s'):
         if float(module[key]) <= 0:
             raise ValueError(f'{key} must be > 0')
+    for key in ('units_per_carton', 'storage_out_units_per_day', 'units_per_pack_carton'):
+        value = module.get(key)
+        if value is not None and (float(value) < 1 or float(value) != int(value)):
+            raise ValueError(f'{key} must be a whole number >= 1 or null')
+    if module.get('units_per_pack_carton'):
+        if float(module.get('p1_pack_unit_s') or 0) <= 0:
+            raise ValueError('p1_pack_unit_s must be > 0')
+        if float(module.get('p1_carton_handle_s') or 0) < 0:
+            raise ValueError('p1_carton_handle_s must be >= 0')
     if float(module['step_dt']) < 0.25:
         raise ValueError('step_dt must be >= 0.25 (worker cycles are timed, not animated)')
     return module
@@ -60,6 +68,35 @@ def load_config(path=DEFAULT_CONFIG, overrides=None):
 def requests_per_shift(p):
     full, every = int(p['outbound_full_per_shift']), int(p['partial_every'])
     return int(round(full * every / (every - 1))) if every > 1 else full
+
+
+def units_per_carton(p):
+    return int(p.get('units_per_carton') or 1)
+
+
+def units_per_pack_carton(p):
+    return int(p.get('units_per_pack_carton') or units_per_carton(p))
+
+
+def storage_flow(p, K, days, S):
+    """Units into and out of the storage area (Kho 04), counted separately from completed AGV rack missions:
+    in = full tote racks from U1 / U2 (route d), out = loaded racks taken to the P1 picking desks (route e)."""
+    n = units_per_carton(p)
+
+    def side(prefixes):
+        per_rack = {'UNP-U1R': K.U1_PER_RACK, 'UNP-U2R': K.U2_PER_RACK, 'PK-P1R': K.P1_PER_RACK}
+        racks, units = [0] * days, [0] * days
+        for t in K.tracker.agv_tasks:
+            prefix = next((x for x in prefixes if str(t['task_code']).startswith(x + '-')), None)
+            if prefix and t.get('end_s') is not None and t['end_s'] < days * S:
+                d = int(t['end_s'] // S)
+                racks[d] += 1
+                units[d] += per_rack[prefix] * n
+        return {'rack': racks, 'lo': units}
+
+    stations = len(K.LG.floors()) * len(K.LG.P1_STATIONS)
+    return {'lo_moi_thung': n, 'muc_tieu_ra_ngay': p.get('storage_out_units_per_day'), 'lo_moi_rack_ra': K.P1_PER_RACK * n,
+            'so_ban_picking': stations, 'vao': side(('UNP-U1R', 'UNP-U2R')), 'ra': side(('PK-P1R',))}
 
 
 def load_controller(p, view=False):
@@ -73,6 +110,15 @@ def load_controller(p, view=False):
         import controller as K
     K.C.update({k: v for k, v in p.items() if k in K.C})
     K.C['cycle_duration_s'] = float(p['cycle_duration_s'])
+    K.C['last_order_before_end_s'] = p.get('last_order_before_end_s')   # P1 demand window (controller.p1_operator_cycle)
+    K.C['units_per_carton'] = p.get('units_per_carton')
+    target = p.get('storage_out_units_per_day')
+    K.C['u2_workers_per_station'] = int(p.get('u2_workers_per_station') or 1)   # controller._u2_operator_cycle
+    for key in ('units_per_pack_carton', 'p1_pack_unit_s', 'p1_carton_handle_s'):
+        K.C[key] = p.get(key)
+    if target:   # daily units to take from the storage area -> packing cartons per picking desk
+        stations = len(K.LG.floors()) * len(K.LG.P1_STATIONS)
+        p['p1_cartons_per_station_per_shift'] = math.ceil(target / units_per_pack_carton(p) / stations)
     K.C['p1_cartons_per_station_per_shift'] = p.get('p1_cartons_per_station_per_shift')   # paced in controller.p1_operator_cycle
     if view:
         K.C['speed_multiplier'] = float(p['view_speed_multiplier'])
@@ -82,8 +128,6 @@ def load_controller(p, view=False):
             setattr(K, attr, max(1, int(p[key])))
     K.Z05_PARTIAL_CARTONS = int(p['z05_partial_unpack_cartons'])
     K.Z05_PARTIAL_EVERY = int(p['partial_every'])
-    K.ODD_RETURN_RATIO = max(0.0, min(1.0, float(p['odd_return_ratio'])))
-    K.ODD_RETURN_PER = max(1, int(p['odd_return_cartons_per_pallet']))
     K._WORKER_RNG.seed(int(p['seed']))
     K.print = lambda *a, **kw: None
     K._write_event = lambda record: None
@@ -235,8 +279,6 @@ class TransportModule:
                 mod.u1[mod._u1_open[name]]['open_s'] = mod.now()
             elif state == 'CARTON_PLACED_ON_RACK' and name in mod._u1_open:
                 mod.u1[mod._u1_open.pop(name)]['done_s'] = mod.now()
-            elif state == 'ODD_CARTON_SET_ASIDE' and name in mod._u1_open:
-                mod.u1[mod._u1_open.pop(name)]['set_aside_s'] = mod.now()
             elif state == 'P1_PACKED_CARTON_COMPLETED':
                 mod.p1_done[(extra['floor'], extra['p1_station'])] += 1
             original_event(state, **extra)
@@ -246,8 +288,7 @@ class TransportModule:
             x, y, z = pts[-1][:3]
             K.send({name: (x, y, z, 0.)}, transmit=tx)
 
-        async def return_to_gate(floor, zone, spot_xy, spot_idx, pallet_model, deck, leftover_items, job, level, sid, lane,
-                                 ret_label='Hoàn kho (Hàng dư Z05)'):
+        async def return_to_gate(floor, zone, spot_xy, spot_idx, pallet_model, deck, leftover_items, job, level, sid, lane):
             """controller._z05_return_partial_pallet up to the hand-over: phase 1 (spot -> staging) and the push into the
             gate are the original code; the output lift / shuttle part (Module 2) is replaced by a fixed take-away time."""
             fl0 = floor - 1
@@ -258,7 +299,7 @@ class TransportModule:
             stage_xy = (-2.10, gy + (-1.35 if zone == 0 else 1.35))
             offsets = [(c, q[0] - spot_xy[0], q[1] - spot_xy[1], q[2] - z0) for c, q in leftover_items]
             rec = mod.returns.setdefault(job, {})
-            rec.update(kind='odd' if 'lẻ' in ret_label else 'partial', floor=floor, port=zone + 1, cartons=len(leftover_items),
+            rec.update(floor=floor, port=zone + 1, cartons=len(leftover_items),
                        start_s=mod.now())
 
             def load_fn(px, py, lz, d=deck):
@@ -327,7 +368,7 @@ class TransportModule:
                     K.FREE_Z05_CARTONS[floor].put_nowait(c)
                 K.FREE_EVEN_PALLETS.put_nowait(pallet_model)   # the pallet has left this module
             rec['handed_s'] = mod.now()
-            K.loose_event('M4_RETURN_HANDED_TO_WAREHOUSE', job=job, floor=floor, zone=zone, kind=rec['kind'])
+            K.loose_event('M4_RETURN_HANDED_TO_WAREHOUSE', job=job, floor=floor, zone=zone)
 
         K.loose_event = loose_event
         K.follow_path = follow_path
@@ -362,7 +403,7 @@ class TransportModule:
         n = int(self.p['loose_cartons_per_shift'])
         if n <= 0:
             return
-        interval = self.S / n
+        interval = (self.S - float(self.p.get('last_order_before_end_s') or 0)) / n
         floors = LG.floors()
         per_floor = defaultdict(int)
         k = 0
@@ -376,18 +417,17 @@ class TransportModule:
                 branch = per_floor[dest]
                 per_floor[dest] += 1
                 k += 1
-                returned = K.odd_carton_is_returned(dest, branch)
                 name = K._alloc_loose_cartons(1)[0]
                 self._u1_open[name] = len(self.u1)
-                self.u1.append({'t': t, 'floor': dest, 'branch': branch % len(LG.BRANCHES) + 1, 'returned': returned})
-                self.spawn(K.carton_trip(name, dest, branch, returned=returned))
+                self.u1.append({'t': t, 'floor': dest, 'branch': branch % len(LG.BRANCHES) + 1})
+                self.spawn(K.carton_trip(name, dest, branch))
 
     async def warehouse_pallets(self):
         """Module 2 output: outbound orders evenly over the shift, alternating the two output lifts."""
         K = self.K
         n = requests_per_shift(self.p)
         every = int(self.p['partial_every'])
-        interval = self.S / n
+        interval = (self.S - float(self.p.get('last_order_before_end_s') or 0)) / n
         r = 0
         for day in range(self.days):
             for j in range(n):
@@ -438,12 +478,11 @@ class TransportModule:
     async def sampler(self):
         K = self.K
         while not K.STOP_REQUESTED:
-            u1_wait = sum(1 for i in self._u1_open.values() if 'open_s' not in self.u1[i] and not self.u1[i]['returned'])
+            u1_wait = sum(1 for i in self._u1_open.values() if 'open_s' not in self.u1[i])
             z05_wait = sum(1 for x in self.requests.values() if 'gate_s' not in x)
             spots = sum(1 for v in K.Z05_SPOT_BUSY.values() if v)
             u2_q = sum(sum(fst['u2_queued'].values()) for fst in K.Z05_FLOOR_STATE.values())
-            odd = sum(K.ODD_RETURN_PENDING.values())
-            self.samples.append((self.now(), u1_wait, z05_wait, spots, u2_q, odd))
+            self.samples.append((self.now(), u1_wait, z05_wait, spots, u2_q))
             await K.engine.until(self.now() + 60.0)
 
     async def shift_end_recharge(self):
@@ -503,7 +542,6 @@ class TransportModule:
             K._flush_tx({n: v for n, v in K.poses.items()})
         ticker = asyncio.create_task(K.engine.run())
         procs = [self.loose_cartons(), self.warehouse_pallets(), self.sampler(), self.shift_end_recharge(), self.progress(),
-                 *(K.odd_return_loop(f) for f in K.LG.floors()),
                  *(K.p1_station_loop(f, s) for f in K.LG.floors() for s in range(len(K.LG.P1_STATIONS)))]
         if self.view:
             procs.append(K.station_workers_ambient_loop())
@@ -612,15 +650,14 @@ def summarize(m, wall_s):
             p1_backlog = (p1_demand * (d + 1) - sum(1 for t in p1_times if t < t1)) if p1_demand else None
             rows.append({
                 'ngay': d + 1,
-                'u1_den': len(u1_arr), 'u1_hoan': sum(1 for x in u1_arr if x['returned']),
+                'u1_den': len(u1_arr),
                 'u1_boc': sum(1 for x in m.u1 if w(x.get('done_s'))),
-                'u1_ton_cuoi_ca': sum(1 for x in m.u1 if not x['returned'] and x['t'] < t1 and not (x.get('done_s') is not None and x['done_s'] < t1)),
+                'u1_ton_cuoi_ca': sum(1 for x in m.u1 if x['t'] < t1 and not (x.get('done_s') is not None and x['done_s'] < t1)),
                 'z05_lenh': sum(1 for x in reqs if w(x['t'])),
                 'z05_keo': sum(1 for x in reqs if w(x.get('cleared_s'))),
                 'z05_ton_cuoi_ca': sum(1 for x in reqs if x['t'] < t1 and not (x.get('cleared_s') is not None and x['cleared_s'] < t1)),
                 'u2_boc': sum(1 for e in ev['U2_CARTON_PLACED_ON_RACK'] if w(e['demo_time_s'])),
-                'hoan_tam': sum(1 for x in rets if x['kind'] == 'partial' and w(x.get('handed_s'))),
-                'hoan_le': sum(1 for x in rets if x['kind'] == 'odd' and w(x.get('handed_s'))),
+                'hoan_tam': sum(1 for x in rets if w(x.get('handed_s'))),
                 'p1_dong_goi': sum(1 for e in ev['P1_PACKED_CARTON_COMPLETED'] if w(e['demo_time_s'])),
                 'p1_ton_cuoi_ca': p1_backlog,
                 'agv_chuyen': sum(1 for t in tr.agv_tasks if w(t.get('end_s'))),
@@ -644,7 +681,7 @@ def summarize(m, wall_s):
                          'u2_boc': sum(1 for e in ev['U2_CARTON_PLACED_ON_RACK'] if w(e['demo_time_s'])),
                          'p1_dong_goi': sum(1 for e in ev['P1_PACKED_CARTON_COMPLETED'] if w(e['demo_time_s'])),
                          'agv_chuyen': sum(1 for t in tr.agv_tasks if w(t.get('end_s'))),
-                         'u1_cho_tb': avg(1), 'z05_cho_tb': avg(2), 'vi_tri_z05_tb': avg(3), 'u2_hang_cho_tb': avg(4), 'thung_le_cho_gom_tb': avg(5)})
+                         'u1_cho_tb': avg(1), 'z05_cho_tb': avg(2), 'vi_tri_z05_tb': avg(3), 'u2_hang_cho_tb': avg(4)})
         return rows
 
     per_floor = []
@@ -653,11 +690,9 @@ def summarize(m, wall_s):
             'tang': f,
             'u1_den': sum(1 for x in m.u1 if x['floor'] == f and in_p(x['t'])),
             'u1_boc': sum(1 for x in m.u1 if x['floor'] == f and in_p(x.get('done_s'))),
-            'u1_hoan': sum(1 for x in m.u1 if x['floor'] == f and x['returned'] and in_p(x.get('set_aside_s'))),
             'z05_keo': sum(1 for x in reqs if x.get('floor') == f and in_p(x.get('cleared_s'))),
             'u2_boc': sum(1 for e in ev['U2_CARTON_PLACED_ON_RACK'] if e['floor'] == f and in_p(e['demo_time_s'])),
-            'hoan_le': sum(1 for x in rets if x['kind'] == 'odd' and x['floor'] == f and in_p(x.get('handed_s'))),
-            'hoan_tam': sum(1 for x in rets if x['kind'] == 'partial' and x['floor'] == f and in_p(x.get('handed_s'))),
+            'hoan_tam': sum(1 for x in rets if x['floor'] == f and in_p(x.get('handed_s'))),
             'p1_dong_goi': sum(1 for e in ev['P1_PACKED_CARTON_COMPLETED'] if e['floor'] == f and in_p(e['demo_time_s'])),
             'agv_chuyen': sum(1 for t in tr.agv_tasks if t.get('floor') == f and in_p(t.get('end_s'))),
         })
@@ -677,9 +712,7 @@ def summarize(m, wall_s):
         },
         'tong': {
             'u1_den': sum(1 for x in u1 if in_p(x['t'])),
-            'u1_can_boc': sum(1 for x in u1 if in_p(x['t']) and not x['returned']),
             'u1_boc': sum(1 for x in u1 if in_p(x.get('done_s'))),
-            'u1_hoan_tach': sum(1 for x in u1 if x['returned'] and in_p(x.get('set_aside_s'))),
             'z05_lenh': sum(1 for x in reqs if in_p(x['t'])),
             'z05_len_cong': sum(1 for x in reqs if in_p(x.get('gate_s'))),
             'z05_keo': sum(1 for x in reqs if in_p(x.get('cleared_s'))),
@@ -687,13 +720,10 @@ def summarize(m, wall_s):
             'z05_thung_lay': sum(e['cartons'] for e in ev['Z05_PALLET_UNPACK_START'] if in_p(e['demo_time_s'])),
             'z05_thung_giao_u2': sum(1 for e in ev['Z05_CARTON_DELIVERED_TO_U2'] if in_p(e['demo_time_s'])),
             'u2_boc': sum(1 for e in ev['U2_CARTON_PLACED_ON_RACK'] if in_p(e['demo_time_s'])),
-            'hoan_le_bat_dau': sum(1 for e in ev['ODD_RETURN_PALLET_START'] if in_p(e['demo_time_s'])),
-            'hoan_le_giao': sum(1 for x in rets if x['kind'] == 'odd' and in_p(x.get('handed_s'))),
-            'hoan_tam_bat_dau': sum(1 for x in rets if x['kind'] == 'partial' and in_p(x.get('start_s'))),
-            'hoan_tam_giao': sum(1 for x in rets if x['kind'] == 'partial' and in_p(x.get('handed_s'))),
+            'hoan_tam_bat_dau': sum(1 for x in rets if in_p(x.get('start_s'))),
+            'hoan_tam_giao': sum(1 for x in rets if in_p(x.get('handed_s'))),
             'p1_dong_goi': sum(1 for e in ev['P1_PACKED_CARTON_COMPLETED'] if in_p(e['demo_time_s'])),
             'agv_chuyen': sum(1 for t in tr.agv_tasks if in_p(t.get('end_s'))),
-            'thung_le_cho_gom_cuoi': sum(K.ODD_RETURN_PENDING.values()),
         },
         'chu_ky_phut': {
             'u1_cho_mo': stats([(x['open_s'] - x['t']) / 60 for x in u1 if x.get('open_s') is not None]),
@@ -718,6 +748,13 @@ def summarize(m, wall_s):
         'theo_tang': per_floor, 'ngay': day_rows(), 'gio': hour_rows(),
         'lenh': reqs, 'hoan': [{'job': j, **v} for j, v in m.returns.items()],
     }
+    out['kho_luu_tru'] = storage_flow(p, K, m.days, S)
+    for d, row in enumerate(out['ngay']):
+        row['kho_vao_lo'] = out['kho_luu_tru']['vao']['lo'][d]
+        row['kho_ra_lo'] = out['kho_luu_tru']['ra']['lo'][d]
+        row['p1_lo'] = row['p1_dong_goi'] * units_per_pack_carton(p)
+    out['thiet_bi']['lo_moi_thung_dong_goi'] = units_per_pack_carton(p)
+    out['thiet_bi']['lo_moi_thung'] = units_per_carton(p)
     return out
 
 
@@ -782,9 +819,14 @@ def main():
     wall = time.perf_counter() - t0
     r = summarize(m, wall)
     tg = r['tong']
-    print(f"Xong sau {wall:.0f} giây máy. U1 bóc {tg['u1_boc']}/{tg['u1_can_boc']} thùng; Zone 05 kéo {tg['z05_keo']}/{tg['z05_lenh']} pallet, "
-          f"U2 bóc {tg['u2_boc']} thùng; hoàn kho {tg['hoan_le_giao'] + tg['hoan_tam_giao']} pallet; P1 đóng gói {tg['p1_dong_goi']} thùng; "
+    print(f"Xong sau {wall:.0f} giây máy. U1 bóc {tg['u1_boc']}/{tg['u1_den']} thùng; Zone 05 kéo {tg['z05_keo']}/{tg['z05_lenh']} pallet, "
+          f"U2 bóc {tg['u2_boc']} thùng; hoàn kho {tg['hoan_tam_giao']} pallet; P1 đóng gói {tg['p1_dong_goi']} thùng; "
           f"AGV {tg['agv_chuyen']} chuyến.", flush=True)
+    kho = r['kho_luu_tru']
+    print(f"Kho 04 vào: {sum(kho['vao']['lo']) / m.days:,.0f} lọ/ngày. Kho 04 ra bàn picking: {sum(kho['ra']['lo']) / m.days:,.0f} lọ/ngày"
+          f"{' / yêu cầu ' + format(kho['muc_tieu_ra_ngay'], ',') if kho['muc_tieu_ra_ngay'] else ''} ({kho['lo_moi_thung']} lọ/thùng).", flush=True)
+    pack = units_per_pack_carton(p)
+    print(f"P1 đóng gói: {tg['p1_dong_goi'] * pack / m.days:,.0f} lọ/ngày ({pack} lọ/thùng đóng gói).", flush=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = {k: v for k, v in r.items() if k not in ('lenh', 'hoan', 'gio')}
     (out_dir / 'ket_qua_van_chuyen.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str), encoding='utf-8')

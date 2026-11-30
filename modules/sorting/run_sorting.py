@@ -61,8 +61,6 @@ def load_controller(p, view=False):
     K.C['cycle_duration_s'] = float(p['cycle_duration_s'])
     if view:
         K.C['speed_multiplier'] = float(p['view_speed_multiplier'])
-    K.ODD_RETURN_RATIO = max(0.0, min(1.0, float(p['odd_return_ratio'])))
-    K.ODD_RETURN_PER = max(1, int(p['odd_return_cartons_per_pallet']))
     K._WORKER_RNG.seed(int(p['seed']))
     K.print = lambda *a, **kw: None                 # controller prints one line per event
     K._write_event = lambda record: None             # keep events in memory (K.events), not in events.jsonl
@@ -116,7 +114,7 @@ class SortingModule:
                 rec['empty_s'] = K.scheduler.time
             original_event(state, **extra)
 
-        async def carton_trip(name, dest, branch, returned=False):
+        async def carton_trip(name, dest, branch):
             """Same route and belt motion as controller.carton_trip; ends at the head of the sorting branch (Module 4)."""
             b = branch % len(LG.BRANCHES)
             pallet, t_belt, op = mod.on_belt.pop(name, (None, K.scheduler.time, None))
@@ -130,19 +128,14 @@ class SortingModule:
             finally:
                 mod.in_transit -= 1
             t1 = K.scheduler.time
-            mod.trips.append({'pallet': pallet, 'op': op, 'floor': dest, 'branch': b + 1, 'returned': bool(returned),
+            mod.trips.append({'pallet': pallet, 'op': op, 'floor': dest, 'branch': b + 1,
                               'belt_s': t_belt, 'arrive_s': t1, 'len_m': total,
                               'merge_s': t0 + (t1 - t0) * to_merge / total if total > 0 else t0})
             K.send({name: (0., 0., -5., 0.)}, transmit=mod.view)
             K.FREE_CARTONS.put_nowait(name)
-            if returned:
-                K.loose_stats['cartons_returned'] += 1
-                K.ODD_RETURN_PENDING[dest] += 1
-                K.loose_event('ODD_CARTON_SET_ASIDE', carton=name, floor=dest, branch=b)
-            else:
-                K.loose_stats['cartons_delivered'] += 1
-                K.loose_stats['per_floor'][dest] = K.loose_stats['per_floor'].get(dest, 0) + 1
-                K.loose_event('CARTON_AT_BRANCH_HEAD', carton=name, floor=dest, branch=b)
+            K.loose_stats['cartons_delivered'] += 1
+            K.loose_stats['per_floor'][dest] = K.loose_stats['per_floor'].get(dest, 0) + 1
+            K.loose_event('CARTON_AT_BRANCH_HEAD', carton=name, floor=dest, branch=b)
 
         K.loose_event = loose_event
         K.carton_trip = carton_trip
@@ -166,7 +159,7 @@ class SortingModule:
         """Module 1 output: loose pallets reach the feed spots evenly; a pallet waits at the dock when all spots are full."""
         K, sc = self.K, self.K.SLOT_COORD
         n = int(self.p['odd_pallets_per_shift'])
-        interval = self.S / n
+        interval = (self.S - float(self.p.get('last_order_before_end_s') or 0)) / n
         for day in range(self.days):
             for k in range(n):
                 t_arr = day * self.S + k * interval
@@ -311,7 +304,6 @@ def summarize(m, wall_s):
                 'thung_len_bang': sum(1 for t in on_belt_t if w(t)),
                 'thung_den_tang': len(arr),
                 'theo_tang': {f: sum(1 for t in arr if t['floor'] == f) for f in floors},
-                'hoan': sum(1 for t in arr if t['returned']),
                 'pallet_ton_cuoi_ca': sum(1 for x in pallets if x['arrival_s'] < t1 and not (x.get('empty_s') is not None and x['empty_s'] < t1)),
                 'chu_ky_pallet_phut': stats([(x['empty_s'] - x['placed_s']) / 60 for x in pallets if w(x.get('empty_s'))]),
                 'op_lam_viec': [100 * clipped(o['spans'], t0, t1) / S for o in ops],
@@ -343,15 +335,12 @@ def summarize(m, wall_s):
     for f in floors:
         for b in range(1, n_br + 1):
             sel = [t for t in arrived if t['floor'] == f and t['branch'] == b]
-            per_branch.append({'tang': f, 'nhanh': b, 'thung': len(sel), 'den_u1': sum(1 for t in sel if not t['returned']),
-                               'hoan': sum(1 for t in sel if t['returned']),
+            per_branch.append({'tang': f, 'nhanh': b, 'thung': len(sel),
                                'van_chuyen_s': stats([t['arrive_s'] - t['belt_s'] for t in sel])})
     per_floor = []
     for f in floors:
         sel = [t for t in arrived if t['floor'] == f]
-        ret = sum(1 for t in sel if t['returned'])
-        per_floor.append({'tang': f, 'thung': len(sel), 'den_u1': len(sel) - ret, 'hoan': ret,
-                          'pallet_hoan': ret // int(p['odd_return_cartons_per_pallet']),
+        per_floor.append({'tang': f, 'thung': len(sel),
                           'van_chuyen_s': stats([t['arrive_s'] - t['belt_s'] for t in sel]),
                           'quang_duong_m': (sum(t['len_m'] for t in sel) / len(sel)) if sel else 0.0})
 
@@ -370,8 +359,6 @@ def summarize(m, wall_s):
             'thung_cua_pallet_den': sum(x['cartons'] for x in pallets if in_p(x['arrival_s'])),
             'thung_len_bang': sum(1 for t in on_belt_t if in_p(t)),
             'thung_den_tang': len(arrived),
-            'thung_den_u1': sum(1 for t in arrived if not t['returned']),
-            'thung_hoan': sum(1 for t in arrived if t['returned']),
         },
         'chu_ky_phut': {
             'pallet_cho_vi_tri': stats([(x['placed_s'] - x['arrival_s']) / 60 for x in pallets if x.get('placed_s') is not None]),
@@ -451,7 +438,7 @@ def main():
     r = summarize(m, wall)
     tg = r['tong']
     print(f"Xong sau {wall:.0f} giây máy. Pallet bốc hết {tg['pallet_het']}/{tg['pallet_den']}, thùng đến tầng "
-          f"{tg['thung_den_tang']}/{tg['thung_len_bang']} (đến U1 {tg['thung_den_u1']}, gom hoàn {tg['thung_hoan']}).", flush=True)
+          f"{tg['thung_den_tang']}/{tg['thung_len_bang']}.", flush=True)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = {k: v for k, v in r.items() if k not in ('pallet', 'gio')}

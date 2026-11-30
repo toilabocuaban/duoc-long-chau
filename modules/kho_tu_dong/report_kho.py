@@ -9,9 +9,11 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, LineChart, Reference
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from report_common import BAD, INFO, OK, WRAP, Sheet, hms  # noqa: E402
+from report_common import save_workbook, BAD, INFO, OK, WRAP, Sheet, hms  # noqa: E402
+import ten_khu as TK  # noqa: E402
 
 PCT = '0.0'
+KBX = TK.KHU_U2.lower()     # khu bóc thùng sau xuất kho tự động (trước là Zone 05 + U2)
 
 
 def allowance(cycle_stats, interval_s):
@@ -32,13 +34,13 @@ def evaluate(r):
     p, plan, tg, n, S = r['thong_so'], r['ke_hoach_ca'], r['tong'], r['so_ngay'], r['thong_so']['cycle_duration_s']
     cyc = r['chu_ky_phut']
     rows = []
-    a_in = allowance(cyc['nhap_buffer_den_cat'], S / plan['nhap'])
+    a_in = allowance(cyc['nhap_buffer_den_cat'], (S - float(p.get('last_order_before_end_s') or 0)) / plan['nhap'])
     need = plan['nhap'] * n
     rows.append({'chi_tieu': 'Nhập kho: pallet từ buffer đã cất vào kệ',
                  'cach_tinh': f'Pallet cất xong trong {n} ca. ĐẠT khi ≥ {need - a_in:,} (kế hoạch trừ {a_in} pallet đến sát cuối kỳ)',
                  'ke_hoach': need, 'thuc_te': tg['nhap_cat'], 'dap_ung': tg['nhap_cat'] / need,
                  'ket_qua': OK if tg['nhap_cat'] >= need - a_in else BAD})
-    a_out = allowance(cyc['xuat_lenh_den_cong'], S / plan['xuat'])
+    a_out = allowance(cyc['xuat_lenh_den_cong'], (S - float(p.get('last_order_before_end_s') or 0)) / plan['xuat'])
     need = plan['xuat'] * n
     rows.append({'chi_tieu': 'Xuất kho: lệnh xuất đã ra cổng tầng (bóc hết + xuất tạm)',
                  'cach_tinh': f'Pallet ra cổng trong {n} ca. ĐẠT khi ≥ {need - a_out:,} (kế hoạch trừ {a_out} lệnh đặt sát cuối kỳ)',
@@ -50,7 +52,7 @@ def evaluate(r):
     p95_s = cyc['hoan_cong_den_cat']['p95'] * 60
     period = r['ky_danh_gia_s']
     a_ret = sum(1 for x in r['hoan'] if period - p95_s <= x['start_s'] < period)
-    rows.append({'chi_tieu': 'Hoàn kho: pallet hoàn (xuất tạm + hàng lẻ) đã cất lại vào kệ',
+    rows.append({'chi_tieu': 'Hoàn kho: pallet hoàn (xuất tạm) đã cất lại vào kệ',
                  'cach_tinh': f'So với số pallet hoàn đã được đưa về trong kỳ ({started}). ĐẠT khi ≥ {max(0, started - a_ret):,} '
                               f'(trừ {a_ret} pallet bắt đầu trong {p95_s / 60:.0f} phút cuối kỳ = chu trình hoàn P95)',
                  'ke_hoach': started, 'thuc_te': tg['hoan_cat'], 'dap_ung': tg['hoan_cat'] / started if started else None,
@@ -79,9 +81,9 @@ def export(r, out_dir):
     _returns(wb.create_sheet('Hoan_Chi_Tiet'), r)
     _assumptions(wb.create_sheet('Gia_Dinh_Gioi_Han'), r)
     path = out_dir / f"Bao_Cao_Kho_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-    wb.save(path)
+    save_workbook(wb, path)
     try:
-        wb.save(out_dir / 'Bao_Cao_Kho_Moi_Nhat.xlsx')
+        save_workbook(wb, out_dir / 'Bao_Cao_Kho_Moi_Nhat.xlsx')
     except PermissionError:
         print('Cảnh báo: Bao_Cao_Kho_Moi_Nhat.xlsx đang mở trong Excel nên chưa cập nhật; xem file có dấu thời gian.', flush=True)
     return path
@@ -101,10 +103,11 @@ def _overview(ws, r):
     for row in [
         ('Thời gian', 'Số ca mô phỏng', n, 'ca', '1 ca/ngày, các ca chạy nối tiếp; mỗi đầu ca thiết bị đã sạc đầy'),
         ('Thời gian', 'Thời gian vận hành 1 ca', shift_h, 'giờ', ''),
-        ('Đầu vào', 'Pallet đến buffer nhập kho / ca', plan['nhap'], 'pallet', f"Đầu ra Module 1 (chẵn + lẻ >10). Đến đều, cách {p['cycle_duration_s'] / plan['nhap']:.0f} giây"),
-        ('Đầu vào', 'Lệnh xuất / ca', plan['xuat'], 'lệnh', f"{plan['xuat_het']} bóc hết + {plan['xuat_tam']} xuất tạm (1/{p['partial_every']} lệnh). Đặt đều trong ca"),
-        ('Đầu vào', 'Pallet hàng lẻ hoàn kho / ca', plan['hoan_le'], 'pallet', f"{p['odd_return_cartons_per_pallet']} thùng/pallet, từ Module 3/4. Đến đều trong ca"),
-        ('Đầu vào', 'Xuất tạm: thùng Zone 05 lấy / thùng trên pallet', f"{p['z05_partial_unpack_cartons']} / {p['z05_cartons_per_pallet']}", 'thùng', 'Phần còn lại hoàn kho'),
+        ('Đầu vào', 'Pallet đến buffer nhập kho / ca', plan['nhap'], 'pallet', f"Đầu ra Module 1 (chẵn + lẻ >10). Đến đều, cách {(p['cycle_duration_s'] - float(p.get('last_order_before_end_s') or 0)) / plan['nhap']:.0f} giây, trong ca trừ {float(p.get('last_order_before_end_s') or 0) / 60:.0f} phút cuối"),
+        ('Đầu vào', 'Pallet xuất kho / ca', plan['xuat'], 'pallet', f"Gồm {plan['xuat_het']} pallet bóc hết + {plan['xuat_tam']} pallet "
+         f"xuất tạm (sẽ hoàn lại kho). Đặt đều, dừng {float(p.get('last_order_before_end_s') or 0) / 60:.0f} phút trước khi hết ca"),
+        ('Đầu vào', 'Pallet hoàn lại kho / ca', plan['hoan'], 'pallet', f"{plan['xuat_tam']} pallet xuất tạm quay về (nằm trong số xuất)"),
+        ('Đầu vào', 'Xuất tạm: thùng khu bóc thùng lấy / thùng trên pallet', f"{p['z05_partial_unpack_cartons']} / {p['z05_cartons_per_pallet']}", 'thùng', 'Phần còn lại hoàn kho'),
         ('Đầu vào', 'Tồn kho đầu kỳ', p['initial_stock_pallets'], 'pallet', 'Lệnh xuất lấy pallet cũ nhất trước (vào trước ra trước)'),
         ('Thiết bị', 'Xe nâng người lái', tb['xe_nang'], 'xe', 'Theo vị trí đỗ trên CAD'),
         ('Thiết bị', 'Ô buffer nhập kho', tb['o_buffer'], 'ô', 'Bàn giao từ Module 1'),
@@ -114,8 +117,8 @@ def _overview(ws, r):
         ('Thông số', 'Shuttle: định vị / đổi hướng / nâng mâm', f"{p['shuttle_positioning_s']:g} / {p['shuttle_turn_s']:g} / {p['shuttle_lift_s']:g}", 'giây', ''),
         ('Thông số', 'Thang dừng ổn định trước khi chuyển pallet', p['lift_settle_s'], 'giây', ''),
         ('Thông số', 'Shuttle chạy liên tục / sạc', f"{p['shuttle_continuous_hours']:g} / {p['shuttle_charge_hours']:g}", 'giờ', 'Khi shuttle đi sạc, xe dự phòng thay'),
-        ('Khâu sau', 'Zone 05 kéo pallet khỏi cổng', p['gate_clear_s'], 'giây', 'Module 4. Cổng bận đến khi pallet được kéo đi'),
-        ('Khâu sau', 'Zone 05 bóc pallet xuất tạm trước khi hoàn', p['partial_return_after_s'], 'giây', 'Module 4'),
+        ('Khâu sau', f'{TK.U2}: kéo pallet khỏi cổng', p['gate_clear_s'], 'giây', 'Module 4. Cổng bận đến khi pallet được kéo đi'),
+        ('Khâu sau', f'{TK.U2}: hạ thùng pallet xuất tạm trước khi hoàn', p['partial_return_after_s'], 'giây', 'Module 4'),
         ('Khâu sau', 'Kéo pallet hoàn ra chỗ chờ / đẩy vào cổng', f"{p['return_stage_s']:g} / {p['return_push_s']:g}", 'giây', 'Module 4. Lúc đẩy vào cổng đang giữ cổng và thang xuất'),
     ]:
         s.line(row, fmt={3: 'General'})
@@ -137,7 +140,7 @@ def _overview(ws, r):
     for name, per_shift, got, note in [
             ('Nhập kho (buffer → kệ)', plan['nhap'], tg['nhap_cat'], 'Ra = pallet cất xong'),
             ('Xuất kho (kệ → cổng tầng)', plan['xuat'], tg['xuat_ra_cong'], f"Bóc hết {tg['xuat_het']}, xuất tạm {tg['xuat_tam']}"),
-            ('Hoàn kho (cổng → kệ)', plan['hoan'], tg['hoan_cat'], f"Xuất tạm {tg['hoan_tam']}, hàng lẻ {tg['hoan_le']}")]:
+            ('Hoàn kho (cổng → kệ)', plan['hoan'], tg['hoan_cat'], f"Xuất tạm {tg['hoan_tam']}")]:
         rin, rout = per_shift / shift_h, got / period_h
         s.line([name, f'{per_shift:,} pallet/ca', rin, rout, 3600 / rout if rout else None, rout / rin if rin else None, '', note],
                fmt={3: '0.00', 4: '0.00', 5: '0.0', 6: '0.0%'})
@@ -148,19 +151,20 @@ def _overview(ws, r):
     s.gap()
 
     s.section('D. HIỆU SUẤT ĐỐI TƯỢNG', 8)
-    s.header(['Đối tượng', 'Cách đọc', 'Số lượng', 'Làm việc', 'Chờ', 'Rảnh', '', 'Ghi chú'])
+    s.header(['Đối tượng', 'Cách đọc', 'Số lượng', 'Làm việc', 'Bị chặn', 'Chờ', 'Rảnh', 'Ghi chú'])
     standby = next((x for x in r['shuttle'] if x['id'] == 'shuttle_9'), None)
     for name, how, qty, st, note in [
             ('Xe nâng người lái', 'Đang chạy chở / về; chờ = có lệnh nhưng đợi lối, thang, cổng', tb['xe_nang'], r['tb_xe_nang'],
              f"{sum(x['chuyen'] for x in r['xe_nang']):,} chuyến"),
             ('Shuttle chính (TB 9 xe)', 'Đang chạy; chờ = có lệnh nhưng đợi thang / bàn đệm', 9, r['tb_shuttle_chinh'],
              f"Xe dự phòng làm việc {standby['lam_viec']:.1f}%" if standby else ''),
-            ('Thang nhập (TB)', 'Đang nâng / hạ / chuyển pallet', tb['thang_nhap'], r['tb_thang_nhap'], ''),
-            ('Thang xuất (TB)', 'Gồm cả lượt xuất và lượt hoàn', tb['thang_xuat'], r['tb_thang_xuat'], '')]:
-        s.line([name, how, qty, st['lam_viec'] / 100, st['cho'] / 100, st['ranh'] / 100, '', note], fmt={4: '0.0%', 5: '0.0%', 6: '0.0%'})
+            ('Thang nhập (TB)', 'Bị chặn: bàn đệm tầng đích còn đầy, chưa nâng được. Chờ: đợi xe nâng đặt pallet', tb['thang_nhap'], r['tb_thang_nhap'], ''),
+            ('Thang xuất (TB)', 'Gồm lượt xuất và hoàn. Bị chặn: đang giữ pallet, ô góc chưa trống. Chờ: pallet ở bàn đệm, thang chưa tới', tb['thang_xuat'], r['tb_thang_xuat'], '')]:
+        s.line([name, how, qty, st['lam_viec'] / 100, st['chan'] / 100 if 'chan' in st else None, st['cho'] / 100, st['ranh'] / 100, note],
+               fmt={4: '0.0%', 5: '0.0%', 6: '0.0%', 7: '0.0%'})
     b = r['buffer']
-    s.line(['Ô buffer nhập kho', 'Số ô có pallet: TB / lớn nhất', tb['o_buffer'], b['tb'] / tb['o_buffer'], None, 1 - b['tb'] / tb['o_buffer'], '',
-            f"TB {b['tb']:.2f} ô, lớn nhất {b['max']}/{tb['o_buffer']}; pallet chờ ô lớn nhất {b['pallet_cho_o_max']}"], fmt={4: '0.0%', 6: '0.0%'})
+    s.line(['Ô buffer nhập kho', 'Số ô có pallet: TB / lớn nhất', tb['o_buffer'], b['tb'] / tb['o_buffer'], None, None, 1 - b['tb'] / tb['o_buffer'],
+            f"TB {b['tb']:.2f} ô, lớn nhất {b['max']}/{tb['o_buffer']}; pallet chờ ô lớn nhất {b['pallet_cho_o_max']}"], fmt={4: '0.0%', 7: '0.0%'})
     k = r['ton_kho']
     s.line(['Tồn kho', 'Pallet trên kệ: đầu / cuối / lớn nhất / nhỏ nhất', None, None, None, None, '',
             f"{k['dau']:,} / {k['cuoi']:,} / {k['max']:,} / {k['min']:,}. Sức chứa {tb['o_ke_moi_tang'] * tb['tang_kho']:,} ô"])
@@ -171,10 +175,12 @@ def _overview(ws, r):
     cyc = r['chu_ky_phut']
     for key, name, how in [('nhap_cho_o_buffer', 'Pallet chờ ô buffer trống', 'Đến từ Docking → được đặt vào ô'),
                            ('nhap_cho_xe_nang', 'Pallet chờ xe nâng', 'Đặt vào ô → xe nâng nhấc lên'),
+                           ('nhap_cho_thang', 'Pallet nhập chờ thang', 'Xe nâng tới cổng → thang đã xuống, sẵn sàng nhận'),
+                           ('xuat_cho_thang', 'Pallet xuất chờ thang', 'Pallet đã ở bàn đệm → bắt đầu vào cabin thang'),
                            ('nhap_buffer_den_cat', 'Chu trình nhập kho', 'Đặt vào ô → cất xong vào kệ'),
                            ('xuat_lenh_den_shuttle', 'Lệnh xuất chờ shuttle', 'Đặt lệnh → shuttle bắt đầu lấy'),
                            ('xuat_lenh_den_cong', 'Chu trình xuất kho', 'Đặt lệnh → pallet ra cổng tầng'),
-                           ('hoan_cong_den_cat', 'Chu trình hoàn kho', 'Zone 05 bắt đầu đưa về → cất xong vào kệ')]:
+                           ('hoan_cong_den_cat', 'Chu trình hoàn kho', 'Khu bóc thùng bắt đầu đưa về → cất xong vào kệ')]:
         st = cyc[key]
         s.line([name, how, hms(st['tb']), hms(st['p95']), hms(st['max']), hms(st['min']), '', f"{st['n']:,} lượt"])
     s.gap()
@@ -186,13 +192,9 @@ def _overview(ws, r):
            bold=True, color='006100' if verdict else '9C0006')
     res = [('Xe nâng', r['tb_xe_nang']), ('Shuttle chính', r['tb_shuttle_chinh']),
            ('Thang nhập', r['tb_thang_nhap']), ('Thang xuất', r['tb_thang_xuat'])]
-    res.sort(key=lambda x: x[1]['ranh'])
-    name, st = res[0]
-    s.text(f"Điểm nghẽn: {name} chỉ rảnh {st['ranh']:.1f}% thời gian (làm việc {st['lam_viec']:.1f}%, có lệnh nhưng chờ {st['cho']:.1f}%). "
-           f"Tiếp theo: {res[1][0]} rảnh {res[1][1]['ranh']:.1f}%.")
-    if st['cho'] > st['lam_viec']:
-        s.text(f"{name} có lệnh xếp hàng gần như liên tục; phần lớn thời gian là chờ thiết bị liền kề (shuttle, cổng tầng). "
-               'Tăng tải sẽ làm thời gian chu trình tăng nhanh tại đây.')
+    busy = lambda st: st['lam_viec'] + st.get('chan', 0.0)  # noqa: E731
+    res.sort(key=lambda x: -busy(x[1]))
+    s.text(f"Mức bận (làm việc + bị chặn) cao nhất: {res[0][0]} {busy(res[0][1]):.1f}%, tiếp theo {res[1][0]} {busy(res[1][1]):.1f}%.")
     s.text(f"Chu trình nhập TB {hms(cyc['nhap_buffer_den_cat']['tb'])}, xuất TB {hms(cyc['xuat_lenh_den_cong']['tb'])}, "
            f"hoàn TB {hms(cyc['hoan_cong_den_cat']['tb'])}.")
     if any(r['loi'].values()):
@@ -202,15 +204,15 @@ def _overview(ws, r):
 
 
 def _days(ws, r):
-    s = Sheet(ws, [8, 11, 11, 11, 12, 11, 11, 11, 11, 12, 12, 12, 13, 13])
+    s = Sheet(ws, [8, 11, 11, 11, 12, 11, 11, 11, 12, 12, 12, 13, 13])
     s.title('KẾT QUẢ THEO NGÀY', 'Mỗi dòng là 1 ca, tính trong cửa sổ thời gian của ca.')
     s.header(['Ngày', 'Nhập đến', 'Nhập cất xong', 'Lệnh xuất', 'Xuất ra cổng', 'Bóc hết', 'Xuất tạm', 'Hoàn cất xong',
-              'Hoàn hàng lẻ', 'Nhập tồn cuối ca', 'Lệnh tồn cuối ca', 'Tồn kho cuối ca', 'Chu trình nhập TB (phút)', 'Chu trình xuất TB (phút)'])
+              'Nhập tồn cuối ca', 'Lệnh tồn cuối ca', 'Tồn kho cuối ca', 'Chu trình nhập TB (phút)', 'Chu trình xuất TB (phút)'])
     first = s.row
     for d in r['ngay']:
         s.line([d['ngay'], d['nhap_den'], d['nhap_cat'], d['xuat_lenh'], d['xuat_ra_cong'], d['xuat_het'], d['xuat_tam'], d['hoan_cat'],
-                d['hoan_le'], d['nhap_ton_cuoi_ca'], d['xuat_ton_cuoi_ca'], d['ton_cuoi_ca'], d['nhap_chu_ky_phut']['tb'], d['xuat_chu_ky_phut']['tb']],
-               fmt={13: '0.0', 14: '0.0'})
+                d['nhap_ton_cuoi_ca'], d['xuat_ton_cuoi_ca'], d['ton_cuoi_ca'], d['nhap_chu_ky_phut']['tb'], d['xuat_chu_ky_phut']['tb']],
+               fmt={12: '0.0', 13: '0.0'})
     last = s.row - 1
     ch = BarChart()
     ch.title = 'Nhập / xuất / hoàn theo ngày'
@@ -255,7 +257,7 @@ def _hours(ws, r):
 
 def _equipment(ws, r):
     s = Sheet(ws, [14, 14, 10, 10, 10, 14, 12, 12, 12, 12, 26])
-    s.title('HIỆU SUẤT THIẾT BỊ', 'Làm việc + Chờ + Rảnh = 100% thời gian kỳ đánh giá. Chờ = có lệnh nhưng phải đợi thiết bị khác.')
+    s.title('HIỆU SUẤT THIẾT BỊ', 'Làm việc + Bị chặn (chỉ thang) + Chờ + Rảnh = 100% thời gian kỳ đánh giá.')
     s.section('1. SHUTTLE', 11)
     s.header(['Shuttle', 'Tầng', 'Nhập', 'Xuất', 'Hoàn', 'Quãng đường (m)', 'Làm việc %', 'Chờ %', 'Rảnh %', 'Sạc (giờ)', 'Trạng thái cuối kỳ'])
     for x in r['shuttle']:
@@ -265,10 +267,10 @@ def _equipment(ws, r):
                fmt={6: '#,##0', 7: PCT, 8: PCT, 9: PCT, 10: '0.0'})
     s.gap()
     s.section('2. THANG NÂNG', 11)
-    s.header(['Thang', 'Loại', 'Nhập', 'Xuất', 'Hoàn', 'Quãng đường (m)', 'Làm việc %', 'Chờ %', 'Rảnh %'])
+    s.header(['Thang', 'Loại', 'Nhập', 'Xuất', 'Hoàn', 'Quãng đường (m)', 'Làm việc %', 'Bị chặn %', 'Chờ %', 'Rảnh %'])
     for x in r['thang']:
-        s.line([x['id'], x['loai'], x['nhap'], x['xuat'], x['hoan'], x['quang_duong_m'], x['lam_viec'], x['cho'], x['ranh']],
-               fmt={6: '#,##0', 7: PCT, 8: PCT, 9: PCT})
+        s.line([x['id'], x['loai'], x['nhap'], x['xuat'], x['hoan'], x['quang_duong_m'], x['lam_viec'], x['chan'], x['cho'], x['ranh']],
+               fmt={6: '#,##0', 7: PCT, 8: PCT, 9: PCT, 10: PCT})
     s.gap()
     s.section('3. XE NÂNG NGƯỜI LÁI', 11)
     s.header(['Xe', '', 'Chuyến', '', '', 'Quãng đường (m)', 'Làm việc %', 'Chờ %', 'Rảnh %', 'Sạc (giờ)'])
@@ -308,11 +310,11 @@ def _outbound(ws, r):
 
 def _returns(ws, r):
     s = Sheet(ws, [12, 14, 9, 14, 14, 14])
-    s.title('CHI TIẾT HOÀN KHO', 'Bắt đầu = Zone 05 bắt đầu đưa pallet về cổng.')
+    s.title('CHI TIẾT HOÀN KHO', f'Bắt đầu = {KBX} bắt đầu đưa pallet về cổng.')
     s.header(['Pallet', 'Loại', 'Thùng', 'Bắt đầu (giờ)', 'Cất xong (giờ)', 'Chu trình (phút)'])
     for x in sorted(r['hoan'], key=lambda v: v['start_s']):
         st = x.get('stored_s')
-        s.line([x['job'], 'Xuất tạm' if x['type'] == 'partial' else 'Hàng lẻ', x.get('cartons'), _hours_of(x['start_s']), _hours_of(st),
+        s.line([x['job'], 'Xuất tạm', x.get('cartons'), _hours_of(x['start_s']), _hours_of(st),
                 (st - x['start_s']) / 60 if st is not None else None], fmt={4: '0.000', 5: '0.000', 6: '0.0'})
     ws.freeze_panes = 'A5'
 
@@ -322,11 +324,11 @@ def _assumptions(ws, r):
     s.title('GIẢ ĐỊNH, GIỚI HẠN VÀ CÁCH ĐỌC', 'Quy tắc đầy đủ: modules/kho_tu_dong/QUY_TAC_KHO.md')
     for t in [
         'Logic kho chạy bằng chính code của mô hình toàn nhà máy (controller.py): tuyến xe nâng, khoá lối đi, thang, ray shuttle, '
-        'sạc pin. Module chỉ thay hai đầu bàn giao: Module 1 (giao pallet vào ô buffer) và Module 4 (Zone 05).',
-        'Đầu vào đều: pallet nhập, lệnh xuất và pallet hàng lẻ hoàn kho được rải đều trong ca.',
+        f'sạc pin. Module chỉ thay hai đầu bàn giao: Module 1 (giao pallet vào ô buffer) và Module 4 ({KBX}).',
+        'Đầu vào đều: pallet nhập và lệnh xuất được rải đều từ đầu ca tới mốc đơn cuối (last_order_before_end_s).',
         'Lệnh xuất lấy pallet theo thứ tự vào trước ra trước (tồn đầu kỳ trước, pallet mới nhập sau).',
-        'Khâu sau (Zone 05) không giới hạn số vị trí bóc; chỉ có thời gian kéo pallet khỏi cổng, nên cổng chỉ bận trong thời gian đó.',
-        'Xuất tạm: Zone 05 lấy một phần thùng rồi đưa pallet dư về cổng; pallet dư đi ngược thang xuất và shuttle vào kệ.',
+        f'Khâu sau ({KBX}) không giới hạn số vị trí bóc; chỉ có thời gian kéo pallet khỏi cổng, nên cổng chỉ bận trong thời gian đó.',
+        'Xuất tạm: khu bóc thùng lấy một phần thùng rồi đưa pallet dư về cổng; pallet dư đi ngược thang xuất và shuttle vào kệ.',
         'Số xe nâng, shuttle, thang và vị trí ô buffer theo CAD; muốn thử số lượng khác cần thêm vị trí trên layout.',
         'Thời gian chuyển động lấy theo bước tính 0,1 giây (step_dt), sai số < 0,1 giây mỗi chuyển động.',
         'Không mô phỏng: sự cố thiết bị ngẫu nhiên, bảo trì, giới hạn nhiệt độ/hàng đặc biệt, kiểm kê.',

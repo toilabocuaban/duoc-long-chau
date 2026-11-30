@@ -33,16 +33,10 @@ class SortingChecks(unittest.TestCase):
             self.assertLess(t['belt_s'], t['merge_s'] + 1e-6)
             self.assertLess(t['merge_s'], t['arrive_s'])
 
-    def test_round_robin_floors_and_return_ratio(self):
+    def test_round_robin_floors(self):
         per_floor = [f['thung'] for f in self.r['theo_tang']]
         self.assertLessEqual(max(per_floor) - min(per_floor), 1)
-        ratio = self.m.p['odd_return_ratio']
-        for f in self.r['theo_tang']:      # 30% of each floor's cartons (counted per branch: at most 1 short per branch)
-            self.assertLessEqual(f['hoan'], f['thung'] * ratio + 1e-9)
-            self.assertGreaterEqual(f['hoan'], f['thung'] * ratio - len(self.K.LG.BRANCHES))
-        for b in self.r['theo_nhanh']:
-            self.assertEqual(b['hoan'], int(b['thung'] * ratio + 1e-9))
-        self.assertEqual(sum(self.K.ODD_RETURN_PENDING.values()), self.r['tong']['thung_hoan'])
+        self.assertEqual(sum(per_floor), self.r['tong']['thung_den_tang'])
 
     def test_route_ends_at_the_branch_head_of_the_full_model(self):
         """The carton route is the factory model's own: it ends at the north end of the floor's sorting branch."""
