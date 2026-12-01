@@ -1,5 +1,6 @@
 """Excel report of the mô phỏng tổng: every module measured inside the one integrated run, compared with its standalone
 result, plus the measured hand-overs between modules."""
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -24,13 +25,15 @@ def normalize(r):
     res = [x for x in r['nguon_luc'] if not x.get('gop')]
     for x in res:
         x['ten'] = TK.doi_ten(x['ten'])
-    n2 = max(1, int(((r.get('tham_so') or {}).get('module', {}).get('van_chuyen', {}) or {}).get('u2_workers_per_station') or 1))
+    vc = (r.get('tham_so') or {}).get('module', {}).get('van_chuyen', {}) or {}
+    for name, key in ((TK.CN_U1, 'u1_workers_per_station'), (TK.CN_U2_LO, 'u2_workers_per_station'), (TK.CN_P1, 'p1_workers_per_station')):
+        x = next((x for x in res if x['ten'] == name), None)
+        if x and not x.get('so_tram'):
+            x['so_tram'] = x['so_luong']
+            x['so_luong'] = x['so_tram'] * max(1, int(vc.get(key) or 1))     # a station of N workers is one record
     z05 = next((x for x in res if x['ten'] == TK.CN_Z05), None)
     u2 = next((x for x in res if x['ten'] == TK.CN_U2_LO), None)
     if z05 and u2:
-        if not u2.get('so_tram'):
-            u2['so_tram'] = u2['so_luong']
-            u2['so_luong'] = u2['so_tram'] * n2      # a station of N workers is one record
         total = z05['so_luong'] + u2['so_luong']
         merged = {'module': z05['module'], 'ten': TK.CN_U2, 'so_luong': total, 'gop': True,
                   **{k: (z05[k] * z05['so_luong'] + u2[k] * u2['so_luong']) / total for k in ('lam_viec', 'cho', 'ranh')}}
@@ -408,13 +411,28 @@ def _resources(ws, r):
            f"lớn nhất {gt.get('max_wait_s', 0):.0f} giây.")
 
 
+CONFIG_FILES = {'docking': 'docking/docking_config.json', 'kho': 'kho_tu_dong/kho_config.json',
+                'sorting': 'sorting/sorting_config.json', 'van_chuyen': 'van_chuyen/van_chuyen_config.json'}
+
+
+def _notes(mod):
+    """_ghi_chu of a module config (meaning of each key), {} when unreadable."""
+    try:
+        path = Path(__file__).resolve().parents[1] / CONFIG_FILES[mod]
+        return json.loads(path.read_text(encoding='utf-8')).get('_ghi_chu') or {}
+    except (KeyError, OSError, ValueError):
+        return {}
+
+
 def _inputs(ws, r):
-    s = Sheet(ws, [22, 40, 50])
-    s.title('THÔNG SỐ ĐÃ DÙNG', 'Lấy từ 4 file cấu hình module; cột 3 là giá trị đưa vào controller.py.')
-    s.header(['Module', 'Khoá', 'Giá trị'])
+    s = Sheet(ws, [16, 34, 22, 100])
+    s.title('THÔNG SỐ ĐÃ DÙNG', 'Lấy từ 4 file cấu hình module (giá trị của lần chạy này). Ý nghĩa lấy từ ghi chú trong file cấu hình. '
+            'Số người / thiết bị thực tế của lần chạy: sheet Nguon_Luc.')
+    s.header(['Module', 'Khoá', 'Giá trị', 'Ý nghĩa'])
     for mod, cfg in r['tham_so']['module'].items():
+        notes = _notes(mod)
         for k, v in cfg.items():
-            s.line([mod, k, str(v)])
+            s.line([mod, k, str(v), TK.doi_chu(str(notes.get(k, '')))])
 
 
 def _assumptions(ws):
@@ -429,7 +447,9 @@ def _assumptions(ws):
         'Thông số lấy từ 4 file cấu hình module (một nguồn duy nhất). Các quyết định khi làm module đã nằm trong code dùng chung: pallet lẻ >10 '
         f'đi kho, phân công công nhân dock theo thứ tự đến, lệnh xuất đều trong ca, nhu cầu {TK.KHU_P1.lower()}.',
         'Chạy nhanh với bước 0,25 giây (chu kỳ công nhân tính theo thời gian như Module 3, 4); Module 2 chạy riêng dùng 0,1 giây.',
-        'Số ô buffer / vị trí cấp băng / thiết bị theo CAD. Tồn kho đầu kỳ theo kho_config.json.',
+        'Số người / thiết bị đặt được trong file cấu hình module, trong giới hạn bản vẽ (modules/bo_tri.py): AGV mỗi tầng, công nhân '
+        f'{TK.VIEC_KEO} và vị trí bóc pallet, số người / trạm của ba khu 4 tầng, vị trí cấp băng và công nhân sorting. Ô buffer dock, '
+        'shuttle, thang, xe nâng kho theo CAD (even/odd_buffer_count của Docking chỉ dùng khi chạy riêng). Tồn kho đầu kỳ theo kho_config.json.',
         'Cột "Chạy riêng" lấy từ reports/<module>/ket_qua_*.json (lần chạy riêng gần nhất), quy về cùng số ca.',
         'Đầu vào kế hoạch rải đều, đơn cuối ca đến sớm theo last_order_before_end_s của từng module; không mô phỏng sự cố thiết bị, nghỉ giữa ca.',
     ]:

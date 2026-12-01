@@ -17,16 +17,22 @@ GROUP_NAME = TK.CONG_NHAN
 route_text = TK.doi_chu
 
 
+def per_station(r, area='U2'):
+    """Workers per station of U1 / U2 / P1 (<area>_workers_per_station, 1 in older results)."""
+    return max(1, int(r['thong_so'].get(f'{area.lower()}_workers_per_station') or 1))
+
+
 def u2_per_station(r):
     """Workers per station of the area 'bóc thùng sau xuất kho' (u2_workers_per_station, 1 in older results)."""
-    return max(1, int(r['thong_so'].get('u2_workers_per_station') or 1))
+    return per_station(r, 'U2')
 
 
 def worker_counts(r):
-    """People of each area: U1, the merged area Zone 05 + U2, P1."""
+    """People of each area: U1, the merged area Zone 05 + U2, P1 (a station of N workers is one record)."""
     tb, n2 = r['thiet_bi'], u2_per_station(r)
-    return {'U1': len(r['cong_nhan']['U1']), 'Z05': len(r['cong_nhan']['Z05']), 'U2': len(r['cong_nhan']['U2']) * n2,
-            'P1': len(r['cong_nhan']['P1']), 'u2_moi_tang': tb['cn_z05'] + tb['tram_u2'] * n2}
+    return {'U1': len(r['cong_nhan']['U1']) * per_station(r, 'U1'), 'Z05': len(r['cong_nhan']['Z05']),
+            'U2': len(r['cong_nhan']['U2']) * n2, 'P1': len(r['cong_nhan']['P1']) * per_station(r, 'P1'),
+            'u2_moi_tang': tb['cn_z05'] + tb['tram_u2'] * n2}
 
 
 def trend_ok(values):
@@ -214,22 +220,28 @@ def _overview(ws, r):
           'GIẢ ĐỊNH cân bằng vật tư: hộp hai khu bóc thùng đưa vào Kho 04 mỗi ca ÷ số trạm. Liên tục = làm hết năng lực như mô hình tổng')
          if p.get('p1_cartons_per_station_per_shift') else 'Liên tục = làm hết năng lực như mô hình tổng'),
         ('Đối tượng', f'Công nhân mỗi tầng: {TK.U1.lower()} / {TK.U2.lower()} / {TK.P1.lower()}',
-         f"{tb['nhanh_u1']} / {cnt['u2_moi_tang']} / {tb['tram_p1']}", 'người',
-         f"× {tb['tang']} tầng = {tb['tang'] * (tb['nhanh_u1'] + cnt['u2_moi_tang'] + tb['tram_p1'])} người. {TK.U2}: {tb['cn_z05']} người "
-         f"{TK.VIEC_KEO} + {tb['tram_u2']} trạm × {u2_per_station(r)} người {TK.VIEC_LO}. Vị trí theo CAD"),
+         f"{cnt['U1'] // tb['tang']} / {cnt['u2_moi_tang']} / {cnt['P1'] // tb['tang']}", 'người',
+         f"× {tb['tang']} tầng = {cnt['U1'] + cnt['Z05'] + cnt['U2'] + cnt['P1']} người. "
+         f"{TK.U1}: {tb['nhanh_u1']} trạm × {per_station(r, 'U1')} người (u1_workers_per_station). "
+         f"{TK.U2}: {tb['cn_z05']} người {TK.VIEC_KEO} (z05_workers_per_floor) + {tb['tram_u2']} trạm × {u2_per_station(r)} người "
+         f"{TK.VIEC_LO} (u2_workers_per_station). {TK.P1}: {tb['tram_p1']} trạm × {per_station(r, 'P1')} người (p1_workers_per_station)"),
         ('Thiết bị', f'AGV mỗi tầng: {TK.U1.lower()} / {TK.U2.lower()} / {TK.P1.lower()}', f"{tb['agv_u1']} / {tb['agv_u2']} / {tb['agv_p1']}", 'xe',
-         f"× {tb['tang']} tầng = {tb['tang'] * (tb['agv_u1'] + tb['agv_u2'] + tb['agv_p1'])} xe. Chung 1 mạng đường + điều phối thời gian theo tầng"),
-        ('Thiết bị', f'Vị trí bóc pallet ({TK.U2.lower()}) / ô Khu 06 mỗi tầng', f"{tb['vi_tri_z05']} / {tb['o_k06']}", 'vị trí', ''),
+         f"× {tb['tang']} tầng = {tb['tang'] * (tb['agv_u1'] + tb['agv_u2'] + tb['agv_p1'])} xe (u1_ / u2_ / p1_agvs_per_floor). "
+         'Chung 1 mạng đường + điều phối thời gian theo tầng'),
+        ('Thiết bị', f'Vị trí bóc pallet ({TK.U2.lower()}) / ô Khu 06 mỗi tầng', f"{tb['vi_tri_z05']} / {tb['o_k06']}", 'vị trí',
+         'Vị trí bóc: z05_spots_per_floor (tối đa 6 theo bản vẽ)'),
         ('Thiết bị', f'Thùng / rack ({TK.U1.lower()}, {TK.U2.lower()}, {TK.P1.lower()}); sức chứa trolley',
          f"{tb['thung_moi_rack_u1']}, {tb['thung_moi_rack_u2']}, {tb['thung_moi_rack_p1']}; {tb['suc_chua_trolley']}",
          'thùng', f"{tb.get('lo_moi_thung', 1)} lọ/thùng. Kịch bản: u1_cartons_per_rack / u2_cartons_per_rack (chỉ chạy nhanh)"),
-        ('Thông số', f'{TK.U1}: mở thùng / lấy hộp', f"{p['u1_open_carton_s']:g} / {p['u1_pick_box_s']:g}", 'giây', ''),
+        ('Thông số', f'{TK.U1}: mở thùng / lấy hộp', f"{p['u1_open_carton_s']:g} / {p['u1_pick_box_s']:g}", 'giây',
+         f"Mỗi trạm {per_station(r, 'U1')} người: 1 thùng mất 1/{per_station(r, 'U1')} thời gian" if per_station(r, 'U1') > 1 else ''),
         ('Thông số', f'{TK.U2}: mở thùng / lấy hộp', f"{p['u2_open_carton_s']:g} / {p['u2_pick_box_s']:g}", 'giây',
          f'Mỗi trạm {u2_per_station(r)} người cùng lấy lọ: 1 thùng mất 1/{u2_per_station(r)} thời gian' if u2_per_station(r) > 1 else ''),
         *([('Đầu vào', 'Số lọ đóng vào 1 thùng tại trạm picking', p['units_per_pack_carton'], 'lọ', 'Lấy từ rack AGV; thùng có thể lấy tiếp từ rack kế tiếp'),
            ('Thông số', f'{TK.P1}: đóng gói 1 lọ', p['p1_pack_unit_s'], 'giây', ''),
            ('Thông số', f'{TK.P1}: lấy thùng rỗng + đặt thùng xong sang bên', p['p1_carton_handle_s'], 'giây',
-            f"1 thùng = {p['units_per_pack_carton'] * p['p1_pack_unit_s'] + p['p1_carton_handle_s']:.1f} giây")]
+            f"1 thùng = {p['units_per_pack_carton'] * p['p1_pack_unit_s'] + p['p1_carton_handle_s']:.1f} giây"
+            + (f" ÷ {per_station(r, 'P1')} người/trạm" if per_station(r, 'P1') > 1 else ''))]
           if p.get('units_per_pack_carton') else
           [('Thông số', f'{TK.P1}: thao tác cơ sở', p['p1_pick_box_s'], 'giây', f"1 thùng ≈ {(tb.get('lo_moi_thung', 1) + 2) * .72 * p['p1_pick_box_s']:.0f} giây")]),
         ('Thông số', f'Vận tốc AGV {TK.U1.lower()} / {TK.U2.lower()} / {TK.P1.lower()}',
@@ -443,10 +455,10 @@ def _routes(ws, r):
 
 
 def _workers(ws, r):
-    n2 = u2_per_station(r)
+    multi = [f'{TK.CONG_NHAN[g]}: {per_station(r, g)} người/trạm' for g in ('U1', 'U2', 'P1') if per_station(r, g) > 1]
     s = Sheet(ws, [16, 50, 8, 12, 12, 12, 12, 12])
     s.title('CÔNG NHÂN', 'Làm việc + Chờ + Rảnh = 100%. Chờ = có việc nhưng đợi AGV / trạm sau. ' + TK.MA_GHI_CHU
-            + (f' Trạm lấy lọ có {n2} người: 1 dòng = 1 trạm, tỉ lệ là của mỗi người.' if n2 > 1 else ''))
+            + (f" {'; '.join(multi)}: 1 dòng = 1 trạm, tỉ lệ là của mỗi người." if multi else ''))
     s.header(['Công nhân', 'Khu / việc', 'Tầng', 'Thùng', 'Hộp', 'Làm việc %', 'Chờ %', 'Rảnh %'])
     for g in ('U1', 'Z05', 'U2', 'P1'):
         for w in r['cong_nhan'][g]:
@@ -480,8 +492,11 @@ def _assumptions(ws, r):
         'Thùng lẻ: chia vòng 4 tầng, trong tầng chia vòng 6 nhánh.',
         f'{TK.KHU_P1}: nhu cầu tính từ số lọ phải ra bàn picking mỗi ngày (storage_out_units_per_day); khi không đặt, mô hình tổng làm '
         'liên tục (rack hàng lấy từ Kho 04 không giới hạn).',
-        f'{TK.KHU_U2}: u2_workers_per_station người cùng lấy lọ ở 1 trạm (chung rack, xe đẩy) nên 1 thùng mất 1/N thời gian; '
+        'u1_ / u2_ / p1_workers_per_station: N người cùng làm ở 1 trạm (chung rack, xe đẩy) nên 1 thùng mất 1/N thời gian; '
         'xem 3D vẫn vẽ 1 người / trạm.',
+        'Số AGV mỗi tầng (u1_ / u2_ / p1_agvs_per_floor), công nhân kéo pallet + hạ thùng (z05_workers_per_floor) và vị trí bóc pallet '
+        '(z05_spots_per_floor) đặt được trong giới hạn của bản vẽ (modules/bo_tri.py). AGV thêm vào đỗ ở trạm chia đều; công nhân thêm '
+        'đứng cách tâm khu bóc ±1,9 m. Vị trí bóc chỉ giảm được (6 vị trí theo bản vẽ).',
         'Sức chứa trolley, số hộp/thùng lấy theo config.json (gắn với số model 3D). Số thùng/rack của hai khu bóc thùng đổi được khi chạy nhanh (kịch bản).',
         f'Không mô phỏng: sự cố AGV, nghỉ giữa ca, đơn hàng thực tế của {TK.KHU_P1.lower()}.',
         '',

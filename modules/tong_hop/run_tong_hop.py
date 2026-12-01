@@ -73,7 +73,8 @@ def load_inputs(overrides=None):
     c.update({k: so[k] for k in ('loose_unpack_s_range', 'carton_conveyor_speed', 'carton_belt_pitch_m')})
     c.update({k: vc[k] for k in ('u1_open_carton_s', 'u1_pick_box_s', 'u2_open_carton_s', 'u2_pick_box_s', 'p1_pick_box_s',
                                  'p1_cartons_per_station_per_shift', 'u1_agv_speed', 'u2_agv_speed', 'p1_agv_speed', 'z05_walk_speed')})
-    c['u2_workers_per_station'] = int(vc.get('u2_workers_per_station') or 1)
+    for key in ('u1_workers_per_station', 'u2_workers_per_station', 'p1_workers_per_station'):
+        c[key] = int(vc.get(key) or 1)
     return mods, dk, c
 
 
@@ -84,6 +85,8 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
         sys.argv = ['controller.py', '--continuous', '--duration', dur]
     else:
         sys.argv = ['controller.py', '--fast', '--no-gz', '--continuous', '--step-dt', str(float(step_dt)), '--duration', dur]
+    import bo_tri
+    bo_tri.apply(mods['van_chuyen'], mods['sorting'])   # AGVs, Zone 05 workers / spots, sorting spots / operators
     with redirect_stdout(io.StringIO()):
         import controller as K
     K.C.update(c)
@@ -141,6 +144,12 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
 
 
 # ---------------------------------------------------------------- KPI summary (from the events of the one run)
+def n_loose_ops(K):
+    """Sorting operators that work in this run (operator_count of Module 3, at most the CAD positions)."""
+    n = len(K.LG.OPERATORS)
+    return max(1, min(n, int(K.C.get('loose_operator_count') or n)))
+
+
 def summarize(K, mods, dk, c, days, wall_s):
     S = float(c['cycle_duration_s'])
     period = days * S
@@ -276,7 +285,9 @@ def summarize(K, mods, dk, c, days, wall_s):
         ('Kho tự động', 'Shuttle chính', group([s for k, s in tr.shuttles.items() if s.get('index', 0) <= 9 and str(k) != 'shuttle_9'])),
         ('Kho tự động', 'Thang nhập', group([l for k, l in tr.lifts.items() if str(k).startswith('in_')])),
         ('Kho tự động', 'Thang xuất', group([l for k, l in tr.lifts.items() if str(k).startswith('out_')])),
-        ('Sorting', 'Công nhân bốc hàng lẻ', group([w for k, w in W.items() if k.startswith('op_')])),
+        # operator_count of Module 3: the tracker registers every CAD operator, only the first n work.
+        ('Sorting', 'Công nhân bốc hàng lẻ', group([w for k, w in W.items() if k.startswith('op_') and k[3:].isdigit()
+                                                     and int(k[3:]) < n_loose_ops(K)])),
         ('Vận chuyển', 'Công nhân U1', group([w for k, w in W.items() if k.startswith('u1_')])),
         ('Vận chuyển', 'Công nhân Zone 05', group([w for k, w in W.items() if k.startswith('z05_')])),
         ('Vận chuyển', 'Công nhân U2', group([w for k, w in W.items() if k.startswith('u2_')])),

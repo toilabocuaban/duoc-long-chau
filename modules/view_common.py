@@ -24,7 +24,10 @@ def full_scene():
     stale = not FULL.exists() or any((ROOT / s).exists() and (ROOT / s).stat().st_mtime > FULL.stat().st_mtime for s in SOURCES)
     if stale or re.search(r'<uri>[A-Za-z]:[\\/]', FULL.read_text(encoding='utf-8', errors='ignore')[:2_000_000]):
         print('Dựng lại warehouse.sdf của mô hình tổng (build_world.py)...', flush=True)
-        subprocess.run([sys.executable, 'build_world.py'], cwd=ROOT, check=True)
+        # warehouse.sdf is the drawing as is: the layout counts of a module run (MO_PHONG_BO_TRI) are not baked in,
+        # the module scene builders add / drop those models themselves.
+        env = {k: v for k, v in __import__('os').environ.items() if k != 'MO_PHONG_BO_TRI'}
+        subprocess.run([sys.executable, 'build_world.py'], cwd=ROOT, check=True, env=env)
     return FULL.read_text(encoding='utf-8')
 
 

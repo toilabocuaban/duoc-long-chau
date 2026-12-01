@@ -329,7 +329,7 @@ def kho(rec, K, mods, days, wall, plan_in):
 
 def sorting(rec, K, mods, days, wall, plan_pallets):
     import run_sorting as RS
-    n_ops = len(K.LG.OPERATORS)
+    n_ops = max(1, min(len(K.LG.OPERATORS), int(K.C.get('loose_operator_count') or len(K.LG.OPERATORS))))   # operator_count
     p = dict(mods['sorting'], days=days, odd_pallets_per_shift=plan_pallets, operator_count=n_ops, spot_count=len(K.LOOSE_SPOTS),
              cartons_per_pallet=None)
     S = float(p['cycle_duration_s'])

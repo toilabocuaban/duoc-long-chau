@@ -40,6 +40,8 @@ Mô phỏng tổng chạy `controller.main` của mô hình toàn nhà máy. Cá
 | `view_ty_le_thung_dock_sorting` | Xem 3D: tỉ lệ model thùng được vẽ ở dock (374) và băng tải sorting (480) (0.3) |
 | `view_gop_cong_nhan` | Xem 3D: true = mỗi công nhân là 1 model (thân, tay, chân gộp; đi lại và mang hàng như cũ nhưng không cúi, không vung tay chân), 144 model thay vì 576. false = 4 model cử động riêng |
 
+Số người / thiết bị đặt được trong file config module và có tác dụng cả trong lần chạy tổng: AGV mỗi tầng, công nhân kéo pallet + hạ thùng, vị trí bóc pallet, số người / trạm của ba khu 4 tầng (`van_chuyen_config.json`), vị trí cấp băng và công nhân bốc hàng lẻ (`sorting_config.json`, `spot_count`, `operator_count`), cửa dock và công nhân dock (`docking_config.json`). Giới hạn theo bản vẽ: `modules/bo_tri.py`. Ô buffer dock (`even/odd_buffer_count`), shuttle, thang, xe nâng kho vẫn theo CAD. Báo cáo ghi lại giá trị đã dùng ở sheet Thong_So (kèm ý nghĩa) và số người / thiết bị thực tế ở sheet Nguon_Luc.
+
 Đổi thông số một module cho riêng một lần chạy tổng: `python3 run_tong_hop.py --set van_chuyen.u2_cartons_per_rack=16`.
 
 ## 3. Quyết định khi làm module, nay nằm trong code dùng chung

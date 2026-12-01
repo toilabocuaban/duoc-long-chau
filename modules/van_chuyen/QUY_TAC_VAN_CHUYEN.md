@@ -74,6 +74,20 @@ Trong mã nhiệm vụ, U1 = khu bóc thùng sau sorting, U2 = khu bóc thùng s
 | Thời gian thao tác, vận tốc AGV, đi bộ | config.json | |
 | `u2_open_carton_s`, `u2_pick_box_s` | 1,2 s / 1,5 s | Khu bóc thùng sau xuất kho, việc lấy lọ: giống khu bóc thùng sau sorting (module này khác config.json: 0,6 s / 0,7 s) |
 | `u2_workers_per_station` | 2 | Khu bóc thùng sau xuất kho: số công nhân lấy lọ ở mỗi trạm (6 trạm/tầng). N người cùng làm ở 1 trạm (chung rack, xe đẩy) nên 1 thùng mất 1/N thời gian; thời gian AGV đổi rack không đổi. 2 = 48 người lấy lọ + 16 người kéo pallet + hạ thùng = 64 người cả khu. Xem 3D vẫn vẽ 1 người / trạm |
+| `u1_workers_per_station` | 1 | Khu bóc thùng sau sorting: số công nhân / trạm cuối nhánh (6 trạm/tầng), cách tính như trên |
+| `p1_workers_per_station` | 1 | Khu picking + đóng gói: số công nhân / bàn picking (14 bàn/tầng), cách tính như trên |
+
+**Số người / thiết bị theo bản vẽ** (`modules/bo_tri.py`). Các danh sách này được dựng lúc nạp `controller.py`, nên file chạy truyền giá trị vào trước khi nạp (biến môi trường `MO_PHONG_BO_TRI`). Chỉ đặt được trong giới hạn của bản vẽ:
+
+| Khoá | Mặc định (bản vẽ) | Giới hạn | Ghi chú |
+|---|---|---|---|
+| `u1_agvs_per_floor` | 2 | 1..6 | AGV thêm vào đỗ ở trạm chia đều (1 AGV / trạm) |
+| `u2_agvs_per_floor` | 2 | 1..6 | |
+| `p1_agvs_per_floor` | 6 | 1..14 | |
+| `z05_workers_per_floor` | 4 | 2..8, số chẵn | Chia đều 2 khu bóc. Người thứ 3, 4 của khu đứng ở ±1,9 m quanh tâm khu, mỗi người 1 xe nâng tay |
+| `z05_spots_per_floor` | 6 | 2..6 | Chỉ giảm được. Muốn nhiều hơn 6 cần bản vẽ mới |
+
+Cảnh 3D tổng (file 31) tự thêm / bớt model AGV, công nhân kéo pallet và xe nâng tay theo các khoá này. Cảnh 3D riêng của Module 4 (file 26) vẫn theo bản vẽ.
 
 Các thông số **cố định theo cảnh 3D**, chỉ đổi được trong `config.json` vì gắn với số model:
 
@@ -82,8 +96,7 @@ Các thông số **cố định theo cảnh 3D**, chỉ đổi được trong `c
 | Thùng / rack khu picking + đóng gói | 8 |
 | Sức chứa trolley | 20 |
 | Model hộp / thùng (cảnh 3D; thời gian tính theo `units_per_carton`) | 1 |
-| Số AGV mỗi tầng (bóc sau sorting / bóc sau xuất kho / picking + đóng gói) | 2 / 2 / 6 |
-| Số trạm và vị trí công nhân | Theo CAD |
+| Số trạm, bàn picking và vị trí bóc tối đa | Theo CAD |
 
 ## 5. Tiêu chí đánh giá
 

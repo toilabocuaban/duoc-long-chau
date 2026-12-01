@@ -29,6 +29,17 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 for p in (ROOT, HERE.parent, HERE.parent / 'van_chuyen'):
     sys.path.insert(0, str(p))
+import bo_tri  # noqa: E402
+
+
+def _module_config(path):
+    return {k: v for k, v in json.loads(path.read_text(encoding='utf-8')).items() if not k.startswith('_')}
+
+
+# Layout counts of the module configs (AGVs, Zone 05 workers) before loose_goods / four_floor_scene are imported.
+bo_tri.apply(_module_config(HERE.parent / 'van_chuyen' / 'van_chuyen_config.json'),
+             _module_config(HERE.parent / 'sorting' / 'sorting_config.json'))
+import loose_goods as LG  # noqa: E402
 import view_common as VC  # noqa: E402
 from build_van_chuyen_world import floor_of, worker_floors  # noqa: E402
 
@@ -57,6 +68,64 @@ def keep_one_floor(name, floor, wf):
     if f is None:
         return True
     return floor in f if isinstance(f, tuple) else f == floor
+
+
+AGV = re.compile(r'(u1|u2|p1)_agv_(\d+)_(\d+)$')
+Z05_JACK = re.compile(r'z05_jack_(\d+)_(\d+)$')
+PARTS = ('torso', 'arms', 'legl', 'legr')
+
+
+def _shifted(xml, name, dx, dy):
+    """Copy of a model under another name, moved by (dx, dy) (keeps z and orientation)."""
+    xml = re.sub(r'<model name="[^"]+">', f'<model name="{name}">', xml, count=1)
+    p = _pose(xml)
+    p[0] += dx
+    p[1] += dy
+    return re.sub(r'<pose>[^<]*</pose>', '<pose>' + ' '.join(f'{v:g}' for v in p) + '</pose>', xml, count=1)
+
+
+def fit_counts(scene):
+    """AGVs per floor and Zone 05 workers (+ their pallet jacks) as set in the module config (modules/bo_tri.py):
+    warehouse.sdf has those of the drawing; extra ones are copies of the first, placed at their home, surplus ones go."""
+    homes = {'u1': [LG.u1_rack_pose(f, b) for f in (1,) for b in LG.U1_AGV_HOME_BRANCHES],
+             'u2': [LG.u2_rack_pose(f, s) for f in (1,) for s in LG.U2_AGV_HOME_STATIONS],
+             'p1': [LG.p1_rack_pose(f, s) for f in (1,) for s in LG.P1_AGV_HOME_STATIONS]}
+    n_z05 = len(LG.Z05_WORKERS)
+    by_name = {name: xml for xml, name in scene}
+    out = []
+    for xml, name in scene:
+        m = AGV.match(name)
+        if m and int(m.group(3)) >= len(homes[m.group(1)]):
+            continue
+        m = Z05_JACK.match(name)
+        if m and int(m.group(2)) >= n_z05:
+            continue
+        m = WORKER_PART.match(name)
+        if m and 200 <= int(m.group(1)[2:]) < 300 and int(m.group(1)[2:]) % 10 >= n_z05:
+            continue
+        out.append((xml, name))
+    for f in LG.floors():
+        for area, hs in homes.items():
+            src = by_name.get(f'{area}_agv_{f}_0')
+            if src is None:
+                continue
+            x0, y0 = _pose(src)[:2]
+            for k in range(len(hs)):
+                name = f'{area}_agv_{f}_{k}'
+                if name not in by_name:
+                    out.append((_shifted(src, name, hs[k][0] - x0, hs[k][1] - y0), name))
+        w0 = LG.z05_station(f, 0)
+        for k in range(n_z05):
+            wk = LG.z05_station(f, k)
+            dx, dy = wk[0] - w0[0], wk[1] - w0[1]
+            jack, jack0 = f'z05_jack_{f}_{k}', by_name.get(f'z05_jack_{f}_0')
+            if jack not in by_name and jack0 is not None:
+                out.append((_shifted(jack0, jack, dx, dy), jack))
+            op, op0 = f'op{LG.z05_worker_id(f, k)}', f'op{LG.z05_worker_id(f, 0)}'
+            for part in PARTS:
+                if f'{op}_{part}' not in by_name and f'{op0}_{part}' in by_name:
+                    out.append((_shifted(by_name[f'{op0}_{part}'], f'{op}_{part}', dx, dy), f'{op}_{part}'))
+    return out
 
 
 WORKER_PART = re.compile(r'(op\d+)_(torso|arms|legl|legr)$')
@@ -117,6 +186,7 @@ def build(floor=0, share=0.15, pool_share=1.0, merge=False):
     wf = worker_floors()
     scene = VC.models(VC.full_scene())
     total = len(scene)
+    scene = fit_counts(scene)
     if merge:
         scene = merge_workers(scene)
     if floor:

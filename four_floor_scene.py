@@ -30,6 +30,8 @@ from sdf_parts import box, merge_boxes
 MOVABLE = '--movable' in sys.argv
 ROOT = Path(__file__).resolve().parent
 C = json.loads((ROOT / 'config.json').read_text())
+# Layout counts set by a module runner before import (modules/bo_tri.py): AGVs, Zone 05 workers / spots, sorting spots.
+C.update(json.loads(__import__('os').environ.get('MO_PHONG_BO_TRI') or '{}'))
 L = json.loads((ROOT / 'four_floor_layout.json').read_text(encoding='utf-8'))
 LEVELS = C['output_levels']                  # floor elevations (m)
 FLOOR_H = LEVELS[1] - LEVELS[0]
@@ -342,12 +344,16 @@ def carton_area(t): return cy(t) < FEEDER_Y[0] - .3   # roller modules on the fl
 def people():
     agv_xy = [(a['x'], a['y']) for a in L['agvs']]
     out = [dict(w) for w in L['workers']]
-    for z in L['unpack_zones']:
+    # z05_workers_per_floor: workers split evenly over the unpack zones (CAD: 2 per zone at +/-0.95 m of its centre;
+    # a 3rd / 4th one stands at +/-1.9 m).
+    zones = L['unpack_zones']
+    per_zone = max(1, min(4, round(int(C.get('z05_workers_per_floor') or 2 * len(zones)) / len(zones))))
+    for z in zones:
         spots = [s for s in L['pallet_spots'] if z[0] <= cx(s) <= z[2] and z[1] <= cy(s) <= z[3]]
         y = sum(cy(s) for s in spots) / len(spots) if spots else cy(z)
         wx = min(s[0] for s in spots) - .8 if spots else z[0] + .6
-        out.append({'x': wx, 'y': y + .95, 'area': 'unpack', 'yaw': 0.})
-        out.append({'x': wx, 'y': y - .95, 'area': 'unpack', 'yaw': 0.})
+        for dy in (.95, -.95, 1.9, -1.9)[:per_zone]:
+            out.append({'x': wx, 'y': y + dy, 'area': 'unpack', 'yaw': 0.})
     pick = [s for s in L['pallet_spots'] if cy(s) < 0]
     if pick:
         out.append({'x': sum(cx(s) for s in pick) / len(pick), 'y': max(s[3] for s in pick) + .9, 'area': 'pallet_pick', 'yaw': -math.pi / 2})
@@ -397,9 +403,18 @@ U2_STATION_CELLS = {u2_idx: [next(c for c in L['rack_cells']
 U2_RESERVED_CELL_XY = {(round(c['x'], 3), round(c['y'], 3)) for cells in U2_STATION_CELLS.values() for c in cells}
 
 # Shared 10-AGV/floor pool home assignments: 2 U1 + 2 U2 + 6 P1 (3 North + 3 West)
-U1_AGV_HOME_BRANCHES = (1, 4)[:max(1, int(C.get('u1_agvs_per_floor', 2)))]
-U2_AGV_HOME_STATIONS = (1, 4)[:max(1, int(C.get('u2_agvs_per_floor', 2)))]
-P1_AGV_HOME_STATIONS = (1, 3, 5, 8, 10, 12)[:max(1, int(C.get('p1_agvs_per_floor', 6)))]
+def agv_homes(default, n_stations, key):
+    """Home stations of the AGVs of an area: the CAD homes for up to their number, else spread evenly over the
+    stations (1 AGV per station at most: an AGV parks under the station rack)."""
+    n = max(1, min(int(C.get(key) or len(default)), n_stations))
+    if n <= len(default):
+        return default[:n]
+    return tuple(int((i + .5) * n_stations / n) for i in range(n))
+
+
+U1_AGV_HOME_BRANCHES = agv_homes((1, 4), len(U1_BRANCHES), 'u1_agvs_per_floor')
+U2_AGV_HOME_STATIONS = agv_homes((1, 4), len(U2_RACKS_Y), 'u2_agvs_per_floor')
+P1_AGV_HOME_STATIONS = agv_homes((1, 3, 5, 8, 10, 12), len(L['stations']), 'p1_agvs_per_floor')
 
 # P1 picking stations (14 stations per floor: 0..6 North row, 7..13 West row) <-> Kho 04 & Khu 06
 P1_STATIONS = L['stations']

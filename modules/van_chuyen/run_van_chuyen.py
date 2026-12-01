@@ -106,6 +106,8 @@ def load_controller(p, view=False):
         sys.argv = ['controller.py', '--continuous', '--duration', dur]
     else:
         sys.argv = ['controller.py', '--fast', '--no-gz', '--continuous', '--step-dt', str(float(p['step_dt'])), '--duration', dur]
+    import bo_tri
+    bo_tri.apply(p)   # AGVs per floor, Zone 05 workers / pallet spots: fixed when controller is imported
     with redirect_stdout(io.StringIO()):
         import controller as K
     K.C.update({k: v for k, v in p.items() if k in K.C})
@@ -113,7 +115,8 @@ def load_controller(p, view=False):
     K.C['last_order_before_end_s'] = p.get('last_order_before_end_s')   # P1 demand window (controller.p1_operator_cycle)
     K.C['units_per_carton'] = p.get('units_per_carton')
     target = p.get('storage_out_units_per_day')
-    K.C['u2_workers_per_station'] = int(p.get('u2_workers_per_station') or 1)   # controller._u2_operator_cycle
+    for key in ('u1_workers_per_station', 'u2_workers_per_station', 'p1_workers_per_station'):   # controller operator cycles
+        K.C[key] = int(p.get(key) or 1)
     for key in ('units_per_pack_carton', 'p1_pack_unit_s', 'p1_carton_handle_s'):
         K.C[key] = p.get(key)
     if target:   # daily units to take from the storage area -> packing cartons per picking desk

@@ -36,6 +36,8 @@ from report_exporter import SimulationTracker, export_excel
 
 ROOT=Path(__file__).resolve().parent
 C=json.loads((ROOT/'config.json').read_text())
+# Layout counts set by a module runner before import (modules/bo_tri.py): AGVs, Zone 05 workers / spots, sorting spots.
+C.update(json.loads(__import__('os').environ.get('MO_PHONG_BO_TRI') or '{}'))
 _WORKER_RNG=random.Random(20261128)
 def sample_worker_walk_speed(default_key='dock_worker_speed',fallback=0.7):
     rng=C.get('worker_walk_speed_range_mps')
@@ -66,7 +68,17 @@ def _unpack_spots():
         k=min(range(len(out)),key=lambda k:abs(out[k]['gate'][1]-(z[1]+z[3])/2))
         groups[k]+=[sp for sp in spots if z[0]<=sp[0]<=z[2] and z[1]<=sp[1]<=z[3]]
     if not all(groups):raise ValueError(f'Each output port needs an unpack zone with pallet spots: {groups}')
-    return [sorted(g,key=lambda sp:-sp[1]) for g in groups]
+    groups=[sorted(g,key=lambda sp:-sp[1]) for g in groups]
+    # z05_spots_per_floor: use fewer of the CAD spots, shared out over the zones (at least 1 per zone).
+    n=C.get('z05_spots_per_floor')
+    if n:
+        n=max(len(groups),min(int(n),sum(map(len,groups))))
+        keep=[1]*len(groups)
+        while sum(keep)<n:
+            k=max((k for k in range(len(groups)) if keep[k]<len(groups[k])),key=lambda k:len(groups[k])-keep[k])
+            keep[k]+=1
+        groups=[g[:m] for g,m in zip(groups,keep)]
+    return groups
 UNPACK_SPOTS=_unpack_spots();unpack_count={};unpack_occupant={}
 U1_PER_RACK=max(1,int(C.get('u1_cartons_per_rack',8)))
 TROLLEY_CAP=max(1,int(C.get('trolley_capacity',LG.TROLLEY_CAPACITY)))
@@ -2013,8 +2025,10 @@ async def _u1_operator_cycle(floor,branch,carton,rack_pose,rack_idx,trolley_slot
     med_count=int(C.get('u1_med_boxes_per_carton',LG.U1_MED_PER_CARTON))
     med_offset=tray_slot*med_count
     med_names=[f'u1_med_{floor}_{branch}_{rack_idx}_{med_offset+m}' for m in range(med_count)]
+    # u1_workers_per_station: N workers share one branch-end station (same rack / trolley): one carton takes 1/N of the time.
+    n_workers=max(1,int(C.get('u1_workers_per_station') or 1))
     if args.fast and getattr(args,'step_dt',None) and args.step_dt>=0.25:
-        total_dur=open_s+_units_per_carton(med_count)*pick_s+sum(U1_PHASES[:7])*pick_s
+        total_dur=(open_s+_units_per_carton(med_count)*pick_s+sum(U1_PHASES[:7])*pick_s)/n_workers
         base_t=max(scheduler.time,_U1_PACE_T.get((floor,branch),scheduler.time))
         tgt_t=base_t+total_dur
         _U1_PACE_T[(floor,branch)]=tgt_t
@@ -2079,7 +2093,7 @@ async def _u1_operator_cycle(floor,branch,carton,rack_pose,rack_idx,trolley_slot
         loose_event('MED_BOX_PLACED_IN_TRAY',carton=carton,med_box=m_name,box_index=m,floor=floor,branch=branch)
         await phase(d[6],y=sy,bend=0.,arm=0.,walk=True)
         await phase(d[7],yaw=syaw)
-    await _wait_extra_units(med_count,pick_s)
+    await _wait_extra_units(med_count,pick_s/n_workers)
     # 3. Pick up the empty carton shell and place it into the adjacent U1 Trolley
     t_pose=LG.u1_trolley_pose(floor,branch)
     target_in_trolley=LG.trolley_carton_pose(t_pose,trolley_slot)
@@ -2959,7 +2973,7 @@ async def _p1_operator_cycle(floor,st_idx,carton,rack_idx,tray_slot=0):
     med_offset=tray_slot*med_count
     med_names=[f'p1_med_{floor}_{st_idx}_{med_offset+m}' for m in range(med_count)]
     if args.fast and getattr(args,'step_dt',None) and args.step_dt>=0.25:
-        total_dur=_p1_pack_carton_s() or (_units_per_carton(med_count)+2)*sum(U1_PHASES[:5])*pick_s
+        total_dur=_p1_pack_carton_s() or (_units_per_carton(med_count)+2)*sum(U1_PHASES[:5])*pick_s/_p1_workers()
         base_t=max(scheduler.time,_P1_PACE_T.get((floor,st_idx),scheduler.time))
         tgt_t=base_t+total_dur
         _P1_PACE_T[(floor,st_idx)]=tgt_t
@@ -3024,7 +3038,7 @@ async def _p1_operator_cycle(floor,st_idx,carton,rack_idx,tray_slot=0):
     if pack_s:   # 3D view: wait for the rest of the carton time after the animated box
         rest=pack_s-(med_count+2)*sum(U1_PHASES[:5])*pick_s
         if rest>0:await engine.until(scheduler.time+rest)
-    else:await _wait_extra_units(med_count,sum(U1_PHASES[:5])*pick_s)
+    else:await _wait_extra_units(med_count,sum(U1_PHASES[:5])*pick_s/_p1_workers())
     # 3. Move packed carton aside onto the desk, keeping medicine boxes inside until destination
     aside_yaw=math.atan2(aside_c_pose[1]-sy,aside_c_pose[0]-sx)
     await phase(d[0],yaw=desk_yaw,bend=.25,arm=.85)
@@ -3044,7 +3058,11 @@ def _p1_pack_carton_s():
     """P1 packs units_per_pack_carton units from the AGV rack into one carton. None = not set (former timing)."""
     units=C.get('units_per_pack_carton')
     if not units:return None
-    return int(units)*float(C['p1_pack_unit_s'])+float(C.get('p1_carton_handle_s') or 0)
+    return (int(units)*float(C['p1_pack_unit_s'])+float(C.get('p1_carton_handle_s') or 0))/_p1_workers()
+
+def _p1_workers():
+    """p1_workers_per_station: N workers share one picking desk (same rack / trolley): one carton takes 1/N of the time."""
+    return max(1,int(C.get('p1_workers_per_station') or 1))
 
 async def _p1_take_units(floor,st_idx,st,row_sem,p1_wkey):
     """Take one packing carton's units off the rack at the desk (P1_PER_RACK totes x units_per_carton). A rack that
@@ -4151,7 +4169,8 @@ async def main():
     dock_flow.initialize()
     p1_running=True
     p1_tasks=[asyncio.create_task(p1_station_loop(f,st_idx)) for f in LG.floors() for st_idx in range(len(LG.P1_STATIONS))]
-    if LOOSE_SPOTS:background_tasks.extend(asyncio.create_task(loose_worker(k)) for k in range(len(LG.OPERATORS)))
+    n_loose_ops=max(1,min(len(LG.OPERATORS),int(C.get('loose_operator_count') or len(LG.OPERATORS))))   # sorting operator_count
+    if LOOSE_SPOTS:background_tasks.extend(asyncio.create_task(loose_worker(k)) for k in range(n_loose_ops))
     if not args.fast:
         background_tasks.append(asyncio.create_task(station_workers_ambient_loop()))
         background_tasks.append(asyncio.create_task(pallet_pick_supervisor_loop()))
