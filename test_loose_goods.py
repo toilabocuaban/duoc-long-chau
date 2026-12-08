@@ -146,7 +146,9 @@ class LooseGoodsChecks(unittest.TestCase):
             # Verify U1 and U2 trolley positions and Khu 06 routes
             for b in range(len(G.BRANCHES)):
                 tp = G.u1_trolley_pose(f, b)
-                slots = [G.trolley_carton_pose(tp, s) for s in range(G.TROLLEY_CAPACITY)]
+                # 64 cartons are counted per trolley; the 3D trolley draws 20 of them (5 layers x 2x2).
+                self.assertEqual(G.TROLLEY_CAPACITY, 64)
+                slots = [G.trolley_carton_pose(tp, s) for s in range(G.TROLLEY_VISIBLE_SLOTS)]
                 self.assertEqual(len(slots), 20)
                 self.assertEqual(len({(round(p[0], 3), round(p[1], 3), round(p[2], 3)) for p in slots}), 20)
                 k06 = G.k06_slot_pose(f, b % 4)[:3]

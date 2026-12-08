@@ -77,7 +77,8 @@
     "shuttle_drain_idle_pct_per_s": 0.0005,
     "lift_availability": 0.8,
     "lift_utilization": 0.8,
-    "trolley_capacity": 20,
+    "trolley_capacity": 64,
+    "finished_trolley_capacity": 64,
     "loose_pallet_spots": [
         [
             -12.2,

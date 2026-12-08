@@ -4,22 +4,22 @@ Mã trong code và trong file kết quả JSON giữ nguyên (U1, Zone 05 / Z05,
 chỉ chữ hiển thị đổi theo bảng dưới. Kết quả của bản chạy cũ (tên cũ) được đổi tên khi dựng báo cáo (doi_ten).
 
   Mã cũ            Tên hiển thị
-  U1               Khu bóc thùng sau sorting
-  Zone 05 + U2     Khu bóc thùng sau xuất kho tự động (gộp 1 khu, công nhân gộp chung):
+  U1               unpack box sau sorting
+  Zone 5 + U2      unpack box sau xuất kho (gộp 1 khu, công nhân gộp chung):
                      - việc kéo pallet + hạ thùng (trước là Zone 05)
                      - việc lấy lọ vào tote       (trước là U2)
-  P1               Khu picking + đóng gói thành phẩm
+  P1               khu vực picking
 """
 import re
 
-KHU_U1 = 'Khu bóc thùng sau sorting'
-KHU_U2 = 'Khu bóc thùng sau xuất kho tự động'
-KHU_P1 = 'Khu picking + đóng gói thành phẩm'
+KHU_U1 = 'unpack box sau sorting'
+KHU_U2 = 'unpack box sau xuất kho'
+KHU_P1 = 'khu vực picking'
 
 # Ngắn gọn, dùng trong cột bảng / tiêu đề biểu đồ
-U1 = 'Bóc thùng sau sorting'
-U2 = 'Bóc thùng sau xuất kho'
-P1 = 'Picking + đóng gói'
+U1 = KHU_U1
+U2 = KHU_U2
+P1 = KHU_P1
 VIEC_KEO = 'kéo pallet + hạ thùng'       # trước là Zone 05
 VIEC_LO = 'lấy lọ vào tote'              # trước là U2
 Z05 = f'{U2} ({VIEC_KEO})'
@@ -52,8 +52,8 @@ NHAN = {
 # Mã công nhân / AGV: U1-T1-N1 -> BSS-T1-N1 ...
 _MA = [(re.compile(r'^U1-'), 'BSS-'), (re.compile(r'^Z05-'), 'BXK-KEO-'), (re.compile(r'^U2-'), 'BXK-LO-'), (re.compile(r'^P1-'), 'PDG-'),
        (re.compile(r'^u1_agv_'), 'agv_bss_'), (re.compile(r'^u2_agv_'), 'agv_bxk_'), (re.compile(r'^p1_agv_'), 'agv_pdg_')]
-MA_GHI_CHU = ('Mã: BSS = bóc thùng sau sorting, BXK-KEO / BXK-LO = bóc thùng sau xuất kho (kéo pallet + hạ thùng / lấy lọ vào tote), '
-              'PDG = picking + đóng gói; T = tầng, N = nhánh, S = trạm, CN = công nhân.')
+MA_GHI_CHU = ('Mã: BSS = unpack box sau sorting, BXK-KEO / BXK-LO = unpack box sau xuất kho (vận chuyển pallet + hạ thùng / lấy hộp vào tote), '
+              'PDG = khu vực picking; T = tầng, N = nhánh, S = trạm, CN = công nhân.')
 
 
 def doi_ten(text):
@@ -71,7 +71,7 @@ def doi_ma(code):
     return code
 
 
-_CHU = [(re.compile(r'\bZone 05\b|\bZ05\b'), f'{U2.lower()} ({VIEC_KEO})'), (re.compile(r'\bU1\b'), U1.lower()),
+_CHU = [(re.compile(r'\bZone 0?5\b|\bZ05\b'), f'{U2.lower()} ({VIEC_KEO})'), (re.compile(r'\bU1\b'), U1.lower()),
         (re.compile(r'\bU2\b'), U2.lower()), (re.compile(r'\bP1\b'), P1.lower())]
 
 

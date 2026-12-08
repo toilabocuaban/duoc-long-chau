@@ -18,6 +18,7 @@ import asyncio
 import builtins
 import io
 import json
+import os
 import re
 import sys
 import time
@@ -64,6 +65,7 @@ def load_inputs(overrides=None):
         'dock_stage_pallet_s', 'dock_pallet_scan_s', 'dock_sku_entry_s', 'dock_wrap_s', 'worker_walk_speed_range_mps',
         'dock_pallet_speed', 'dock_max_cartons_per_pallet', 'truck_mode', 'truck_count_visible')}
     c['warehouse_inbound_odd_target'] = int(dk['warehouse_inbound_odd_gt10_target']) + int(dk['warehouse_inbound_odd_lt10_target'])
+    c['fixed_cartons_per_pallet'] = 30
     c.update({'warehouse_outbound_target': int(kh['outbound_full_per_shift']), 'z05_partial_return_every': int(kh['partial_every']),
               'z05_partial_unpack_cartons': int(kh['z05_partial_unpack_cartons']), 'z05_cartons_per_pallet': int(kh['z05_cartons_per_pallet']),
               'initial_outbound_pallets': int(kh['initial_stock_pallets']), 'outbound_schedule': 'even',
@@ -71,10 +73,13 @@ def load_inputs(overrides=None):
     c.update({k: kh[k] for k in ('agv_speed', 'shuttle_speed', 'lift_speed', 'shuttle_positioning_s', 'shuttle_turn_s', 'shuttle_lift_s',
                                  'lift_settle_s', 'conveyor_speed') if k in kh})
     c.update({k: so[k] for k in ('loose_unpack_s_range', 'carton_conveyor_speed', 'carton_belt_pitch_m')})
+    c.update({k: so[k] for k in ('diverter_speed_mps', 'diverter_raise_s', 'diverter_lower_s')})
     c.update({k: vc[k] for k in ('u1_open_carton_s', 'u1_pick_box_s', 'u2_open_carton_s', 'u2_pick_box_s', 'p1_pick_box_s',
                                  'p1_cartons_per_station_per_shift', 'u1_agv_speed', 'u2_agv_speed', 'p1_agv_speed', 'z05_walk_speed')})
     for key in ('u1_workers_per_station', 'u2_workers_per_station', 'p1_workers_per_station'):
         c[key] = int(vc.get(key) or 1)
+    c['z05_waiting_per_spot'] = int(vc.get('z05_waiting_per_spot') or 0)
+    c['u2_spare_rack_trolley'] = bool(vc.get('u2_spare_rack_trolley'))
     return mods, dk, c
 
 
@@ -86,9 +91,13 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
     else:
         sys.argv = ['controller.py', '--fast', '--no-gz', '--continuous', '--step-dt', str(float(step_dt)), '--duration', dur]
     import bo_tri
+    os.environ['MO_PHONG_CAD52_WAREHOUSE'] = '1'
     bo_tri.apply(mods['van_chuyen'], mods['sorting'])   # AGVs, Zone 05 workers / spots, sorting spots / operators
     with redirect_stdout(io.StringIO()):
         import controller as K
+    # AGV routes of the (unchanged) CAD path network are kept on disk between runs: the route search was about half
+    # of the run time. The file name carries a signature of the network, so a new layout starts a new file.
+    K.AN.enable_route_cache(Path(K.__file__).resolve().parent / '.cache')
     K.C.update(c)
     if view_speed:
         import view_common
@@ -99,7 +108,11 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
             # Light scene: a worker is one model (limbs merged into the torso, build_tong_hop_world.merge_workers).
             # Keep it upright: the torso lean of picking would tip the merged legs too.
             torso = re.compile(r'op\d+_torso$')
-            view_common.install_flush_filter(K, lambda n, v: (*v[:4], 0., *v[5:]) if len(v) >= 6 and torso.match(n) else v)
+            def adjust(n, v):
+                if len(v) >= 6 and torso.match(n):
+                    return (*v[:4], 0., *v[5:])
+                return v
+            view_common.install_flush_filter(K, adjust)
         else:
             view_common.install_flush_filter(K)
         K.EXTEND_PALLET_POOL = True   # extra pallet models are unseen names: the filter drops their poses
@@ -109,6 +122,8 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
     K.TRUCK_MODE = True
     K.Z05_PARTIAL_EVERY = int(c['z05_partial_return_every'])
     K.Z05_PARTIAL_CARTONS = int(c['z05_partial_unpack_cartons'])
+    K.Z05_WAITING_PER_SPOT = max(0, min(K.LG.FF.UNPACK_POSITIONS, int(c.get('z05_waiting_per_spot') or 0)))
+    K.Z05_SPOT_CAP = K.z05_spot_cap(K.Z05_WAITING_PER_SPOT)   # buffer places per unpack station (pallet unpacked in place)
     kh, vc = mods['kho'], mods['van_chuyen']
     K.SHUTTLE_CONT_S = float(kh['shuttle_continuous_hours']) * HOUR
     K.SHUTTLE_CHARGE_S = float(kh['shuttle_charge_hours']) * HOUR
@@ -117,7 +132,9 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
             setattr(K, attr, max(1, int(vc[key])))
     # Unit-level keys of Module 4, applied exactly as run_van_chuyen.load_controller does: units handled one by one per
     # carton at U1 / U2, P1 packing per unit, and the P1 demand derived from the daily output of the storage area.
-    for key in ('units_per_carton', 'units_per_pack_carton', 'p1_pack_unit_s', 'p1_carton_handle_s'):
+    for key in ('units_per_carton', 'units_per_pack_carton', 'p1_pack_unit_s', 'p1_carton_handle_s',
+                'storage_out_units_per_day', 'p1_rack_visits_per_floor_per_shift',   # P1 goods-to-person visits
+                'p1_racks_called_ahead', 'p1_rack_swap_in_s', 'p1_trolley_never_blocks'):
         K.C[key] = vc.get(key)
     target = vc.get('storage_out_units_per_day')
     if target:
@@ -150,9 +167,11 @@ def n_loose_ops(K):
     return max(1, min(n, int(K.C.get('loose_operator_count') or n)))
 
 
-def summarize(K, mods, dk, c, days, wall_s):
+def summarize(K, mods, dk, c, days, wall_s, elapsed=None):
+    """elapsed: simulated seconds actually run when the 3D view stopped before the end of the shift; the outputs are
+    then compared with the plan of that part of the shift (plan x elapsed / shift), not with the plan of a full shift."""
     S = float(c['cycle_duration_s'])
-    period = days * S
+    period = days * S if elapsed is None else min(days * S, float(elapsed))
     ev = defaultdict(list)
     for e in K.events:
         ev[e['state']].append(e)
@@ -201,9 +220,9 @@ def summarize(K, mods, dk, c, days, wall_s):
         return bisect.bisect_left(times, t)
     rows = []
     for mod, name, unit, plan, tin, tout, sa in stages:
-        plan_total = plan * days if plan else None
+        plan_total = round(plan * period / S) if plan else None
         if tin is None and plan:       # planned input spread evenly over each shift
-            tin_count = lambda t, plan=plan: plan * (int(t // S) + min(1.0, (t % S) / S)) if t < period else plan * days  # noqa: E731
+            tin_count = lambda t, plan=plan: plan * min(t, period) / S  # noqa: E731
         else:
             tin_count = (lambda t, tin=tin: count_before(tin, t)) if tin is not None else None
         backlog = [round(tin_count((d + 1) * S) - count_before(tout, (d + 1) * S)) if tin_count else None for d in range(days)]
@@ -270,14 +289,16 @@ def summarize(K, mods, dk, c, days, wall_s):
     })
 
     def three(d, wait_key='cmd_wait_pct'):
-        return {'lam_viec': d.get('active_pct', 0.0), 'cho': d.get(wait_key, 0.0), 'ranh': d.get('pure_idle_pct', d.get('idle_pct', 0.0))}
+        # AGV: chờ = traffic + chờ trong nhiệm vụ + chờ pick tại trạm; sạc tách khỏi rảnh (rảnh thực = không nhiệm vụ)
+        return {'lam_viec': d.get('active_pct', 0.0), 'cho': d.get(wait_key, 0.0) + d.get('hold_pct', 0.0),
+                'sac': d.get('charge_pct', 0.0), 'ranh': d.get('pure_idle_pct', d.get('idle_pct', 0.0))}
 
     def group(items, wait_key='cmd_wait_pct'):
         items = list(items)
         if not items:
             return None
         g = [three(x, wait_key) for x in items]
-        return {'so_luong': len(g), **{k: sum(x[k] for x in g) / len(g) for k in ('lam_viec', 'cho', 'ranh')}}
+        return {'so_luong': len(g), **{k: sum(x[k] for x in g) / len(g) for k in ('lam_viec', 'cho', 'sac', 'ranh')}}
     W = tr.workers
     resources = [
         ('Docking', 'Cửa dock (có xe đang xử lý)', group([w for k, w in W.items() if k.startswith('dock_')])),
@@ -306,7 +327,7 @@ def summarize(K, mods, dk, c, days, wall_s):
         'nguon_luc': [{'module': m, 'ten': n, **g} for m, n, g in resources if g],
         'ton_kho': {'dau': int(c['initial_outbound_pallets']), 'cuoi': stock_end},
         'lo_tuyen_agv': {p: sum(1 for t in tr.agv_tasks if str(t['task_code']).startswith(p + '-') and t.get('end_s') is not None and t['end_s'] < period)
-                         for p in ('UNP-U1T', 'UNP-U2T', 'UNP-U1R', 'UNP-U2R', 'PK-P1R', 'PK-P1T')},
+                         for p in ('UNP-U1T', 'UNP-U2T', 'UNP-U1R', 'UNP-U2R', 'PK-P1R', 'PK-P1V', 'PK-P1T')},
         'giao_thong_agv': dict(K.agv_traffic_stats),
     }
 
@@ -326,7 +347,11 @@ def main():
         print(f"Báo cáo Excel: {export(json.loads((out / 'ket_qua_tong_hop.json').read_text(encoding='utf-8')), out)}", flush=True)
         return
     cfg = read_json(HERE / 'tong_hop_config.json')
-    overrides = {}
+    view_picking = cfg.get('view_picking') or {}
+    overrides = {f'van_chuyen.{key}': value for key, value in view_picking.items()} if args.view else {}
+    # A caller with its own fleet and station layout (File 32) keeps its own scenario.
+    if any(item.startswith('van_chuyen.p1_agvs_per_floor=') for item in args.set):
+        overrides = {}
     for item in args.set:
         key, _, raw = item.partition('=')
         try:
@@ -336,9 +361,37 @@ def main():
     days = int(args.days or (cfg.get('view_days', 1) if args.view else cfg['days']))
     view_speed = float(cfg.get('view_speed_multiplier', 10)) if args.view else None
     mods, dk, c = load_inputs(overrides)
+    import gp_reference
+    gp_reference.validate(cfg, mods)
     K = load_controller(c, mods, days, cfg['step_dt'], cfg['seed'], out, view_speed)
+    import model_specs
+    equipment = model_specs.load()
+    model_specs.validate(equipment, K.C)
+    K.C['equipment_specs'] = equipment
+    K.C['measure_p1_walking'] = True
+    if args.view:
+        from finished_outbound import FinishedOutbound
+        from manual_sorting import ManualSorting
+        K.C['p1_visible_stock_only'] = not any(
+            item.startswith('van_chuyen.p1_agvs_per_floor=') for item in args.set)
+        K.FINISHED_OUTBOUND = FinishedOutbound(K)
+        view_floor = int(cfg.get('view_floor') or 0)
+        K.MANUAL_SORTING = ManualSorting(K, (view_floor,) if view_floor else (2, 3))
+    K.C['p1_walk_speed_mps'] = .7
+    from conveyor_usage import ConveyorUsage
+    K.CONVEYOR_USAGE = ConveyorUsage(K.LG)
+    from fefo_inventory import FEFOInventory
+    K.stored = FEFOInventory(lambda: K.scheduler.time, float(c['cycle_duration_s']))
+    # Outbound: an order calls out any pallet in stock, from the least busy storage level (fefo_window_days null);
+    # a number of days keeps FEFO with that tolerance.
+    K.C['fefo_window_days'] = float(cfg['fefo_window_days']) if cfg.get('fefo_window_days') is not None else 1e9
+    gp_basis = gp_reference.snapshot(len(K.LG.P1_STATIONS), len(K.LG.floors()))
+    from pallet_agv import PalletAGV
+    K.Z05_TRANSPORT = PalletAGV(K, cfg['unpack_forklift_speed_mps'],
+                               cfg['unpack_forklift_duty_hours'], cfg['unpack_forklift_charge_hours'])
     cap = cfg.get('suc_chua_kho_pallet')
-    K.MAX_STORED_INFLIGHT = int(cap) if cap else 10 ** 9   # config.json max_stored_inflight would cap the stock
+    reachable_capacity = len(K.INITIAL_STOCK_SLOTS) * len(K.C['storage_levels'])
+    K.MAX_STORED_INFLIGHT = min(int(cap), reachable_capacity) if cap else reachable_capacity
     import module_views
     rec = module_views.Recorder(K, float(c['cycle_duration_s']), days * float(c['cycle_duration_s']))
     print(f"Mô phỏng tổng{' (xem 3D, tua x' + format(view_speed, 'g') + ')' if view_speed else ''}: "
@@ -351,8 +404,18 @@ def main():
     t0 = time.perf_counter()
     loop = asyncio.new_event_loop()
     loop.set_exception_handler(lambda _l, _c: None)
+    main = K.main
+    if args.view:   # flow boards per area of the 3D scene: roll their number drums (bang_nang_suat.py)
+        async def main():
+            import bang_nang_suat
+            task = bang_nang_suat.install(K)
+            try:
+                await K.main()
+            finally:
+                if task:
+                    task.cancel()
     try:
-        loop.run_until_complete(K.main())
+        loop.run_until_complete(main())
     except KeyboardInterrupt:
         print('Dừng giữa chừng.', flush=True)
     except RuntimeError as exc:   # view: Gazebo window closed / unreachable -> report of the part that ran
@@ -360,16 +423,50 @@ def main():
             raise
         print(f'Mất kết nối Gazebo ({exc}): ghi báo cáo phần đã chạy.', flush=True)
     wall = time.perf_counter() - t0
+    K.AN.save_route_caches()   # the process ends with os._exit (no atexit): keep the AGV routes for the next run
+    elapsed = None
     if args.view and K.scheduler.time < days * float(c['cycle_duration_s']) - 1:
-        print(f'Xem 3D dừng ở {K.scheduler.time / 3600:.2f} giờ mô phỏng: báo cáo tính trên phần đã chạy.', flush=True)
+        elapsed = K.scheduler.time
+        print(f'Xem 3D dừng ở {K.scheduler.time / 3600:.2f} giờ mô phỏng: báo cáo so với kế hoạch của phần đã chạy.', flush=True)
     done_days = max(1, min(days, int(K.scheduler.time // float(c['cycle_duration_s']) + 1e-9)))
-    r = summarize(K, mods, dk, c, done_days, wall)
+    if elapsed is not None:
+        elapsed = min(elapsed, done_days * float(c['cycle_duration_s']))
+        if elapsed >= done_days * float(c['cycle_duration_s']) - 1:
+            elapsed = None
+    r = summarize(K, mods, dk, c, done_days, wall, elapsed)
+    r['da_chay_s'] = K.scheduler.time
+    r['dung_som'] = elapsed is not None
+    r['co_so_gp'] = gp_basis
+    r['model_specs'] = equipment
+    r['conveyor_usage'] = K.CONVEYOR_USAGE.summarize(r['ky_danh_gia_s'])
+    r['inventory_policy'] = K.stored.summarize(r['ky_danh_gia_s'])
+    n_spots = sum(len(g) for g in K.UNPACK_SPOTS)
+    r['z05_buffer'] = {'per_spot': K.Z05_WAITING_PER_SPOT, 'per_floor': K.Z05_WAITING_PER_SPOT * n_spots,
+                       'max_waiting': {str(f): v for f, v in K.Z05_BUFFER_MAX.items()}}
+    r['p1_walking'] = {'speed_mps': .7, 'within_carton_handle_time': True,
+                        'records': [x for x in K.P1_WALK_RECORDS if x['end_s'] <= r['ky_danh_gia_s']]}
+    r['diverter_cycles'] = sum(1 for e in K.events if e.get('state') == 'DIVERTER_CYCLE_END' and e.get('demo_time_s', 0) < r['ky_danh_gia_s'])
+    r['base_config_snapshot'] = {key: K.C.get(key) for key in (
+        'carton_specs', 'pallet_size', 'odd_pallet_size', 'storage_levels', 'output_levels',
+        'trolley_capacity', 'agv_continuous_hours_max', 'agv_charge_hours_max')}
+    r['nguon_luc'].append(K.Z05_TRANSPORT.resource(r['ky_danh_gia_s']))
+    r['unpack_forklift'] = {'vehicles_per_floor': cfg['unpack_forklifts_per_floor'],
+                            'chargers_per_floor': cfg['unpack_chargers_per_floor'],
+                            'speed_mps': cfg['unpack_forklift_speed_mps'],
+                            'duty_hours': cfg['unpack_forklift_duty_hours'],
+                            'charge_hours': cfg['unpack_forklift_charge_hours'],
+                            'records': K.Z05_TRANSPORT.records}
     r['nguong'] = float(cfg['dat_nguong_dap_ung'])
-    r['ton_kho']['suc_chua'] = cfg.get('suc_chua_kho_pallet')
+    r['ton_kho']['suc_chua'] = K.MAX_STORED_INFLIGHT
+    r['warehouse_layout'] = {'source': K.LAYOUT.data['source'],
+                             'rack_dimensions_m': K.LAYOUT.data['rack_dimensions_m'],
+                             'rack_positions_per_level': len(K.LAYOUT.slots),
+                             'reachable_capacity': reachable_capacity}
     # the 4 module reports, measured inside this run (overview sheets M1..M4 of the report)
     r['module_bao_cao'] = module_views.build(rec, K, mods, done_days, wall, r['ke_hoach'])
     out.mkdir(parents=True, exist_ok=True)
     (out / 'ket_qua_tong_hop.json').write_text(json.dumps(r, ensure_ascii=False, indent=1, default=str), encoding='utf-8')
+    r = json.loads((out / 'ket_qua_tong_hop.json').read_text(encoding='utf-8'))   # same key types as --report-only (floor keys are text)
     from report_tong_hop import export
     print(f'Xong sau {wall / 60:.0f} phút máy. Báo cáo Excel: {export(r, out)}', flush=True)
 

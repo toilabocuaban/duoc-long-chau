@@ -369,8 +369,7 @@ def _assumptions(ws, r):
         'Đầu vào đều: pallet đến rải đều, đơn cuối đến sớm theo last_order_before_end_s; số thùng mỗi pallet theo kế hoạch xe tải (28–34 thùng).',
         f'Chia thùng: thùng thứ k lên tầng (k mod 4)+1; trong mỗi tầng chia vòng tròn 6 nhánh. Toàn bộ thùng được bóc tại {KBS}.',
         'Băng tải không mô phỏng va chạm/xếp hàng giữa các thùng (như mô hình tổng); khoảng cách thùng chỉ được kiểm tra và báo cáo.',
-        'Thời gian vận chuyển trên băng lấy theo code mô hình tổng; vận tốc hiệu dụng thấp hơn cấu hình vì code tổng giới hạn theo băng pallet '
-        '(conveyor_speed 0,6 m/s, tính trên khoảng cách thẳng giữa 2 đầu tuyến).',
+        'Thời gian vận chuyển trên băng lấy theo code mô hình tổng: băng thùng chạy theo carton_conveyor_speed (không phụ thuộc băng pallet).',
         'Không mô phỏng: nghỉ giữa ca, thùng hỏng/quét lỗi, kẹt băng, thùng quá khổ.',
         '',
         'ĐỀ XUẤT BỔ SUNG CHO BÁO CÁO LÃNH ĐẠO:',

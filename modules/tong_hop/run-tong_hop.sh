@@ -8,7 +8,14 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 export TZ="${TZ:-Asia/Ho_Chi_Minh}"   # report time stamps in local time (WSL runs on UTC)
 if [[ "${1:-fast}" == "fast" ]]; then
-    python3 -u run_tong_hop.py
+    # PyPy (JIT, cài bằng: bash cai_pypy.sh) chạy cùng mô hình nhanh hơn ~1,4 lần; chưa cài thì dùng python3.
+    # Kết quả như python3 (sai khác chỉ ở chữ số cuối của các giá trị trung bình, do cách cộng số thực).
+    PY=python3
+    if [[ -x "$HOME/pypy/bin/pypy3" && "${MO_PHONG_KHONG_PYPY:-0}" != "1" ]]; then
+        PY="$HOME/pypy/bin/pypy3"
+    fi
+    echo "Trình chạy: $("$PY" -c 'import sys,platform;print(platform.python_implementation(),sys.version.split()[0])')"
+    "$PY" -u run_tong_hop.py
     exit 0
 fi
 source ../../graphics.sh

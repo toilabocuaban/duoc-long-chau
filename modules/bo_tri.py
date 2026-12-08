@@ -13,6 +13,7 @@ Upper limits come from the drawing (four_floor_layout.json, config.json):
   vị trí bóc pallet               2..6 / tầng                          default 6
   vị trí cấp băng sorting         1..8                                 default 8
   công nhân bốc hàng lẻ sorting   1..2                                 default 2
+  trạm picking                    14..30 / tầng (15..30: dãy thứ hai GIẢ ĐỊNH, đối xứng qua lối AGV)   default 14
 """
 import json
 import os
@@ -20,9 +21,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = 'MO_PHONG_BO_TRI'
-VAN_CHUYEN_KEYS = ('u1_agvs_per_floor', 'u2_agvs_per_floor', 'p1_agvs_per_floor', 'z05_workers_per_floor', 'z05_spots_per_floor')
+VAN_CHUYEN_KEYS = ('u1_agvs_per_floor', 'u2_agvs_per_floor', 'p1_agvs_per_floor', 'z05_workers_per_floor', 'z05_spots_per_floor',
+                   'p1_stations_per_floor')
 LIMITS = {'u1_agvs_per_floor': (1, 6), 'u2_agvs_per_floor': (1, 6), 'p1_agvs_per_floor': (1, 14),
-          'z05_workers_per_floor': (2, 8), 'z05_spots_per_floor': (2, 6), 'spot_count': (1, 8), 'operator_count': (1, 2)}
+          'z05_workers_per_floor': (2, 8), 'z05_spots_per_floor': (2, 6), 'p1_stations_per_floor': (1, 30), 'spot_count': (1, 8), 'operator_count': (1, 2)}
 
 
 def check(module):

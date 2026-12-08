@@ -15,13 +15,19 @@ shell, belts, spirals and floor gates of the others (the earlier scene).
 Model names, poses and meshes are those of warehouse.sdf; run_tong_hop.py --view only sends the poses of models that
 exist in this scene (view_common.install_flush_filter).
 
-  python3 build_tong_hop_world.py [--tang 0..4] [--ty-le 0..1]     writes modules/tong_hop/tong_hop.sdf
+  python3 build_tong_hop_world.py [--tang 0..4] [--ty-le 0..1] [--bien-ten 0|1]     writes modules/tong_hop/tong_hop.sdf
+
+Area name boards (bien_ten.py) hang on every floor drawn and above the equipment outside the building; flow
+boards per area (bang_nang_suat.py) show only the output of each area (done / plan, mean per hour, no speeds) on number
+drums rolled by run_tong_hop.py --view.
 """
 import argparse
 import collections
 import json
 import math
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -31,14 +37,19 @@ for p in (ROOT, HERE.parent, HERE.parent / 'van_chuyen'):
     sys.path.insert(0, str(p))
 import bo_tri  # noqa: E402
 
+# Select the same warehouse map as the integrated controller.
+os.environ['MO_PHONG_CAD52_WAREHOUSE'] = '1'
+
 
 def _module_config(path):
     return {k: v for k, v in json.loads(path.read_text(encoding='utf-8')).items() if not k.startswith('_')}
 
 
 # Layout counts of the module configs (AGVs, Zone 05 workers) before loose_goods / four_floor_scene are imported.
-bo_tri.apply(_module_config(HERE.parent / 'van_chuyen' / 'van_chuyen_config.json'),
-             _module_config(HERE.parent / 'sorting' / 'sorting_config.json'))
+VIEW_CONFIG = json.loads((HERE / 'tong_hop_config.json').read_text(encoding='utf-8'))
+VC_CONFIG = _module_config(HERE.parent / 'van_chuyen' / 'van_chuyen_config.json')
+VC_CONFIG.update(VIEW_CONFIG.get('view_picking') or {})
+bo_tri.apply(VC_CONFIG, _module_config(HERE.parent / 'sorting' / 'sorting_config.json'))
 import loose_goods as LG  # noqa: E402
 import view_common as VC  # noqa: E402
 from build_van_chuyen_world import floor_of, worker_floors  # noqa: E402
@@ -47,11 +58,12 @@ SDF_PATH = HERE / 'tong_hop.sdf'
 # Light, shared parts of the building kept on every floor: shell / belts / spirals (Module 3) and the floor gates of
 # the output lifts (Module 2).
 ALL_FLOORS = re.compile(r'ff\d_|ff_spiral_|out_(gate|corner|link)_')
-# Carton / medicine-box models of the 4-floor building; the last number of the name is the slot in its group.
+# Carton / medicine-box models eligible for sampling; floor-4 tote contents
+# and floor-4 packing cartons are exempted in _share_of.
 ITEM = re.compile(r'(?:u1_med|u2_med|p1_med|p1_carton|z05_carton)_[\d_]*\d$')
-# Carton pools of the docks (cartons on a truck / loose pallet, per dock) and of the sorting belts (taken in turn from a
-# free queue): only a share of each pool is drawn; the others still move in the simulation.
-POOL = re.compile(r'(?:carton|dock_carton_\d+)_\d+$')
+# Sample cartons at receiving docks. Sorting carton IDs are all kept so
+# the unpack animation cannot pick up a model deleted from the scene.
+POOL = re.compile(r'dock_carton_\d+_\d+$')
 # Camera of the full scene (build_world.py): south-east of the site, looking over the docks, the store and the building.
 CAMERA = (8, -50, 45, 0, .53, 1.76)
 
@@ -177,16 +189,39 @@ def _share_of(name, floor, share, pool_share):
     """Share of the name's group that is drawn, None = not a thinned group."""
     if POOL.match(name):
         return pool_share
+    if name.startswith(('u1_med_4_', 'u2_med_4_', 'p1_carton_4_')):
+        return None
     if not floor and ITEM.match(name):
         return share
     return None
 
 
-def build(floor=0, share=0.15, pool_share=1.0, merge=False):
+def build(floor=0, share=0.15, pool_share=1.0, merge=False, signs=True, boards=True):
     wf = worker_floors()
-    scene = VC.models(VC.full_scene())
+    # The shared warehouse cache deliberately discards the module layout
+    # settings. Build a separate source scene with the same settings as File 29.
+    source_path = HERE / 'tong_hop_source.sdf'
+    kho = _module_config(HERE.parent / 'kho_tu_dong' / 'kho_config.json')
+    env = dict(os.environ, MO_PHONG_WORLD_OUTPUT=str(source_path),
+               MO_PHONG_CAD521_OUTBOUND='1',
+               MO_PHONG_WORLD_STOCK_COUNT=str(kho['initial_stock_pallets']),
+               MO_PHONG_WORLD_STOCK_SHARE=str(share))
+    subprocess.run([sys.executable, 'build_world.py'], cwd=ROOT, env=env, check=True)
+    scene = VC.models(source_path.read_text(encoding='utf-8'))
     total = len(scene)
     scene = fit_counts(scene)
+    # Integrated GP scenario: replace manual jacks with one forklift + charger per floor.
+    import four_floor_scene as FF
+    scene = [(xml, name) for xml, name in scene if not Z05_JACK.fullmatch(name)]
+    forklift = FF.merge_boxes('gp_unpack_forklift', FF.place(FF.f4_parts(), 0, 0, 0))
+    for f in LG.floors():
+        home = (*FF.Z05_FORKLIFT_HOME, LG.LEVELS[f - 1], 0.)   # = pallet_agv.PalletAGV.home
+        if not floor or floor == f:
+            name = f'z05_forklift_{f}'
+            scene.append((FF.model(name, home, forklift), name))
+            name = f'z05_forklift_charger_{f}'
+            charger = FF.place([(-.65, 0, .5, .25, .5, 1., '.15 .35 .65 1', 0)], 0, 0, 0)
+            scene.append((FF.model(name, home, charger), name))
     if merge:
         scene = merge_workers(scene)
     if floor:
@@ -197,12 +232,32 @@ def build(floor=0, share=0.15, pool_share=1.0, merge=False):
     size = collections.Counter(_group(n)[0] for _, n in scene if ITEM.match(n) or POOL.match(n))
     kept = []
     for xml, name in scene:
+        if VC_CONFIG.get('p1_rack_visits_per_floor_per_shift') and name.startswith(('p1_rack_', 'p1_med_')):
+            # A goods-to-person desk is empty until a loaded Kho 04 rack arrives.
+            continue
         s = _share_of(name, floor, share, pool_share)
         if s is not None:
             g, k = _group(name)
             if k >= max(1, round(s * size[g])):
                 continue
         kept.append(xml)
+    if signs:   # area name boards (bien_ten.py): one static model
+        import bien_ten
+        sign = bien_ten.model((floor,) if floor else tuple(LG.floors()))
+        if sign:
+            kept.append(sign)
+    if json.loads((HERE / 'tong_hop_config.json').read_text(encoding='utf-8')).get('view_logo', True):
+        import logo_etek      # company logo board: one static model
+        kept.append(logo_etek.model((floor,) if floor else tuple(LG.floors())))
+    import bang_nang_suat
+    if boards:  # flow boards per area with live number drums (bang_nang_suat.py): output only, no speeds
+        kept += bang_nang_suat.models(LG, (floor,) if floor else tuple(LG.floors()))
+    elif bang_nang_suat.SPEC.exists():
+        bang_nang_suat.SPEC.unlink()
+    from finished_outbound import models as finished_outbound_models
+    kept.extend(finished_outbound_models(FF, LG))
+    from manual_sorting import models as manual_sorting_models
+    kept.extend(manual_sorting_models(FF, (floor,) if floor else (2, 3)))
     return VC.write_world(SDF_PATH, title, CAMERA, kept), total
 
 
@@ -216,8 +271,13 @@ if __name__ == '__main__':
                     help='tỉ lệ model thùng của dock và băng tải sorting được vẽ')
     ap.add_argument('--gop-cong-nhan', type=int, default=int(bool(cfg.get('view_gop_cong_nhan', False))),
                     help='1 = mỗi công nhân là 1 model (thân, tay, chân gộp lại), 0 = 4 model cử động riêng')
+    ap.add_argument('--bien-ten', type=int, default=int(bool(cfg.get('view_bien_ten_khu', True))),
+                    help='1 = treo biển tên từng khu trong cảnh 3D (bien_ten.py), 0 = không')
+    ap.add_argument('--bang-thong-so', type=int, default=int(bool(cfg.get('view_bang_thong_so', True))),
+                    help='1 = bảng thông số thiết bị có số chạy trực tiếp (bang_thong_so.py), 0 = không')
     a = ap.parse_args()
-    n, total = build(a.tang, a.ty_le, a.ty_le_pool, bool(a.gop_cong_nhan))
+    n, total = build(a.tang, a.ty_le, a.ty_le_pool, bool(a.gop_cong_nhan), bool(a.bien_ten), bool(a.bang_thong_so))
     print(f"Generated {SDF_PATH.name}: {n} models (of {total} in warehouse.sdf), khu 4 tầng "
-          f"{'tầng ' + str(a.tang) if a.tang else f'cả 4 tầng, giữ {a.ty_le:.0%} thùng / hộp thuốc mỗi nhóm'}, "
-          f"thùng dock / sorting {a.ty_le_pool:.0%}. Gazebo cần khoảng {n * 6.5 / 1024:.0f} GB RAM", flush=True)
+          f"{'tầng ' + str(a.tang) if a.tang else f'cả 4 tầng, giữ {a.ty_le:.0%} ở các nhóm hàng có lấy mẫu'}, "
+          f"thùng tại dock {a.ty_le_pool:.0%}, box trên băng tải sorting 100%. "
+          f"Gazebo cần khoảng {n * 6.5 / 1024:.0f} GB RAM", flush=True)

@@ -1,0 +1,12 @@
+{
+  "rack": {"dimensions_mm": [1200, 800, 1700], "shelves": 4, "totes": 8, "rated_payload_kg": 500},
+  "tote": {"dimensions_mm": [600, 400, 300]},
+  "trolley": {"dimensions_mm": [1200, 800, 1700], "carton_capacity": 64, "finished_carton_capacity": 64, "visible_carton_slots": 20},
+  "latent_agv": {"dimensions_mm": [950, 650, 250], "rated_payload_kg": 600},
+  "forklift": {"rated_payload_kg": 1600, "max_lift_mm": 3000},
+  "storage": {"dimensions_m": [50, 52.6, 18], "rated_slot_payload_kg": 1000, "low_slots": 2304, "high_slots": 8064},
+  "lift": {"rated_payload_kg": 1000, "stops": 9},
+  "shuttle": {"rated_payload_kg": 1000, "lift_mm": 30},
+  "belt": {"rated_load_kg_per_m": 50},
+  "diverter": {"rated_payload_kg": 50, "speed_mps": 1.0, "raise_s": 0.3, "lower_s": 0.3}
+}

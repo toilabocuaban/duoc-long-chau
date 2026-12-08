@@ -398,11 +398,18 @@ class SimulationTracker:
                 "total_distance_m": 0.0,
                 "busy_s": 0.0,
                 "wait_s": 0.0,
+                "hold_s": 0.0,
+                "traffic_s": 0.0,
+                "queue_s": 0.0,
+                "util_s": 0.0,
                 "idle_s": 0.0,
                 "pure_idle_s": 0.0,
                 "active_pct": 0.0,
                 "idle_pct": 0.0,
                 "wait_pct": 0.0,
+                "hold_pct": 0.0,
+                "util_pct": 0.0,
+                "charge_pct": 0.0,
                 "pure_idle_pct": 0.0,
                 "fault_count": 0,
                 "init_battery_pct": agv_init_bat,
@@ -896,6 +903,7 @@ class SimulationTracker:
             "end_s": None,
             "duration_s": None,
             "wait_s": 0.0,
+            "busy_s": 0.0,
             "loaded_m": 0.0,
             "empty_m": 0.0,
             "total_m": 0.0,
@@ -923,6 +931,7 @@ class SimulationTracker:
             agv["empty_distance_m"] += d
         agv["busy_s"] += max(0.0, float(move_s))
         agv["wait_s"] += w
+        agv["traffic_s"] += w          # waiting for the path to be free (part of wait_s)
         rec = self._active_agv_tasks.get(agv_id)
         if rec is not None:
             if loaded:
@@ -931,6 +940,21 @@ class SimulationTracker:
                 rec["empty_m"] += d
             rec["total_m"] = rec["loaded_m"] + rec["empty_m"]
             rec["wait_s"] += w
+            rec["busy_s"] += max(0.0, float(move_s))
+
+    def record_agv_hold(self, agv_id: str, hold_s: float) -> None:
+        """AGV kept under a rack at a station while the worker picks goods from it (counts toward utilisation)."""
+        agv = self._register_agv(agv_id)
+        h = max(0.0, float(hold_s))
+        agv["hold_s"] += h
+        rec = self._active_agv_tasks.get(agv_id)
+        if rec is not None:
+            rec["hold_s"] = rec.get("hold_s", 0.0) + h
+
+    def record_agv_queue(self, agv_id: str, queue_s: float) -> None:
+        """AGV waiting under the next rack until the picking desk is free. Report breakdown only: the time is already
+        part of the mission, so it reaches wait_s through the mission residual."""
+        self._register_agv(agv_id)["queue_s"] += max(0.0, float(queue_s))
 
     def record_agv_fault(self, agv_id: str) -> None:
         agv = self._register_agv(agv_id)
@@ -946,6 +970,14 @@ class SimulationTracker:
         if rec is not None:
             rec["end_s"] = round(t_end, 3)
             rec["duration_s"] = round(max(0.0, t_end - rec["start_s"]), 3)
+            # Mission time that is neither motion nor traffic (free Kho 04 cell, Khu 06 trolley, lift, ...) still
+            # belongs to the order: count it as waiting, never as pure idle.
+            residual = rec["duration_s"] - rec.get("busy_s", 0.0) - rec["wait_s"] - rec.get("hold_s", 0.0)
+            if residual > 1e-6:
+                rec["wait_s"] += residual
+                agv["wait_s"] += residual
+            rec["wait_s"] = round(rec["wait_s"], 3)
+            rec["busy_s"] = round(rec.get("busy_s", 0.0), 3)
             rec["loaded_m"] = round(rec["loaded_m"], 3)
             rec["empty_m"] = round(rec["empty_m"], 3)
             rec["total_m"] = round(rec["total_m"], 3)
@@ -1509,7 +1541,15 @@ class SimulationTracker:
             busy_s = min(agv["busy_s"], self.sim_duration_s) if self.sim_duration_s > 0 else agv["busy_s"]
             idle_s = max(0.0, self.sim_duration_s - busy_s)
             eff_wait_s = min(agv["wait_s"], idle_s) if self.sim_duration_s > 0 else agv["wait_s"]
-            pure_idle_s = max(0.0, idle_s - eff_wait_s)
+            # Hiệu suất AGV = (Chạy + Chờ Traffic/trong nhiệm vụ + Chờ pick tại trạm) / thời gian kỳ.
+            # Rỗi thực = không có nhiệm vụ, đứng chơi (không tính thời gian sạc).
+            hold_s = min(float(agv.get("hold_s", 0.0)), max(0.0, idle_s - eff_wait_s))
+            charge_now_s = float(agv.get("charge_s", 0.0))
+            if agv.get("charging_active") and agv.get("_charge_start_s") is not None:
+                charge_now_s += max(0.0, self.sim_duration_s - float(agv["_charge_start_s"]))
+            charge_in_s = min(charge_now_s, max(0.0, idle_s - eff_wait_s - hold_s))
+            pure_idle_s = max(0.0, idle_s - eff_wait_s - hold_s - charge_in_s)
+            util_s = busy_s + eff_wait_s + hold_s
             used_pct = (
                 loaded_m * self.drain_loaded_per_m
                 + empty_m * self.drain_empty_per_m
@@ -1537,12 +1577,20 @@ class SimulationTracker:
             agv["empty_distance_m"] = round(empty_m, 3)
             agv["total_distance_m"] = round(total_m, 3)
             agv["busy_s"] = round(busy_s, 3)
-            agv["wait_s"] = round(agv["wait_s"], 3)
+            agv["wait_s"] = round(eff_wait_s, 3)
             agv["idle_s"] = round(idle_s, 3)
             agv["pure_idle_s"] = round(pure_idle_s, 3)
+            agv["hold_s"] = round(hold_s, 3)
+            agv["util_s"] = round(util_s, 3)
             agv["active_pct"] = _pct(busy_s, self.sim_duration_s)
             agv["idle_pct"] = _pct(idle_s, self.sim_duration_s)
             agv["wait_pct"] = _pct(eff_wait_s, self.sim_duration_s)
+            agv["hold_pct"] = _pct(hold_s, self.sim_duration_s)
+            traffic_s = min(float(agv.get("traffic_s", 0.0)), eff_wait_s)
+            agv["traffic_pct"] = _pct(traffic_s, self.sim_duration_s)
+            agv["queue_pct"] = _pct(min(float(agv.get("queue_s", 0.0)), eff_wait_s - traffic_s), self.sim_duration_s)
+            agv["util_pct"] = _pct(util_s, self.sim_duration_s)
+            agv["charge_pct"] = _pct(charge_in_s, self.sim_duration_s)
             agv["pure_idle_pct"] = _pct(pure_idle_s, self.sim_duration_s)
             agv["battery_used_pct"] = round(min(agv.get("init_battery_pct", self.init_battery_pct), used_pct), 2)
             agv["battery_remaining_pct"] = round(rem_pct, 2)
@@ -2381,7 +2429,7 @@ def _build_sheet_overview(
             "Định mức đầy Trolley & Rack",
             trolley_cap,
             "#,##0",
-            f"thùng / khay | {trolley_cap} thùng/Trolley (5 tầng 2x2) & {cfg.get('u1_cartons_per_rack', 8)} khay/Rack đủ 4 tầng mới gọi AGV",
+            f"thùng / khay | {trolley_cap} thùng/Trolley (3D vẽ tối đa 20 thùng, 5 tầng 2x2) & {cfg.get('u1_cartons_per_rack', 8)} khay/Rack đủ 4 tầng mới gọi AGV",
             None,
         ),
         (
@@ -4177,7 +4225,7 @@ def _build_workers_sheet(wb: Workbook, tracker: SimulationTracker, summary: dict
             "Định mức xếp đầy Trolley (gọi AGV)",
             trolley_cap,
             "#,##0",
-            f"thùng/Trolley (5 tầng 2x2 đầy lồng) | Rack: {u1_rack_cap} khay/Rack mới gọi AGV",
+            f"thùng/Trolley (3D vẽ tối đa 20 thùng, 5 tầng 2x2) | Rack: {u1_rack_cap} khay/Rack mới gọi AGV",
             None,
         ),
         (

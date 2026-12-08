@@ -184,12 +184,12 @@ class Recorder:
         original_return = K._z05_return_partial_pallet
         original_jack = K._z05_jack_transfer
 
-        async def return_partial(floor, zone, spot_xy, spot_idx, pallet_model, deck, leftover_items, job, level, sid, lane):
+        async def return_partial(floor, zone, spot_xy, spot_idx, pallet_model, deck, leftover_items, job, level, sid, lane, **kw):
             x = {'job': job, 'floor': floor, 'port': zone + 1, 'cartons': len(leftover_items), 'start_s': K.scheduler.time}
             rec.returns.append(x)
             token = _RETURN_JOB.set(x)
             try:
-                return await original_return(floor, zone, spot_xy, spot_idx, pallet_model, deck, leftover_items, job, level, sid, lane)
+                return await original_return(floor, zone, spot_xy, spot_idx, pallet_model, deck, leftover_items, job, level, sid, lane, **kw)
             finally:
                 _RETURN_JOB.reset(token)
 

@@ -53,14 +53,19 @@ def samples(start,end,speed=1,angular_speed=.55):
 def rect(p,hx,hy): return (p[0],p[1],hx,hy,p[3] if len(p)>3 else 0)
 
 def overlaps(a,b,clearance=.12):
-    # Separating axis theorem for oriented rectangles, including safety clearance.
-    def axes(r):
-        c,s=math.cos(r[4]),math.sin(r[4]); return ((c,s),(-s,c))
-    aa,bb=axes(a),axes(b)
-    for ux,uy in aa+bb:
-        ra=sum((a[2+j]+clearance/2)*abs(ux*v[0]+uy*v[1]) for j,v in enumerate(aa))
-        rb=sum((b[2+j]+clearance/2)*abs(ux*v[0]+uy*v[1]) for j,v in enumerate(bb))
-        if abs((b[0]-a[0])*ux+(b[1]-a[1])*uy)>=ra+rb: return False
+    # Separating axis theorem for oriented rectangles, including safety clearance. The projections are written out
+    # (axes (c, s) and (-s, c) of each rectangle) with the same products and sums as the former generator form.
+    return overlaps_cs(a,math.cos(a[4]),math.sin(a[4]),b,math.cos(b[4]),math.sin(b[4]),clearance)
+
+def overlaps_cs(a,ca,sa,b,cb,sb,clearance=.12):
+    """overlaps() with cos / sin of each rectangle's yaw already known (rectangles of one vehicle share its yaw)."""
+    h=clearance/2
+    ha0,ha1,hb0,hb1=a[2]+h,a[3]+h,b[2]+h,b[3]+h
+    dx,dy=b[0]-a[0],b[1]-a[1]
+    for ux,uy in ((ca,sa),(-sa,ca),(cb,sb),(-sb,cb)):
+        ra=ha0*abs(ux*ca+uy*sa)+ha1*abs(ux*-sa+uy*ca)
+        rb=hb0*abs(ux*cb+uy*sb)+hb1*abs(ux*-sb+uy*cb)
+        if abs(dx*ux+dy*uy)>=ra+rb: return False
     return True
 
 def check_pose(i,base,poses,payload=None,pickup=None,pallet_names=None):

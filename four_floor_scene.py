@@ -26,6 +26,7 @@ import math
 import sys
 from pathlib import Path
 from sdf_parts import box, merge_boxes
+from cad52_station_points import PICK_DESKS, UNPACK_OUTBOUND, UNPACK_SORTING, local_xy
 
 MOVABLE = '--movable' in sys.argv
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +34,77 @@ C = json.loads((ROOT / 'config.json').read_text())
 # Layout counts set by a module runner before import (modules/bo_tri.py): AGVs, Zone 05 workers / spots, sorting spots.
 C.update(json.loads(__import__('os').environ.get('MO_PHONG_BO_TRI') or '{}'))
 L = json.loads((ROOT / 'four_floor_layout.json').read_text(encoding='utf-8'))
+CAD52_FLOOR1 = json.loads((ROOT / 'cad52_floor1_routes.json').read_text(encoding='utf-8'))
+CAD52_ZONES = json.loads((ROOT / 'cad52_floor1_zones.json').read_text(encoding='utf-8'))
+
+
+def floor_plan_lines(floor, family):
+    original = L['plan_lines'].get(family, [])
+    if floor != 1 or family not in CAD52_ZONES['west_plan_lines']:
+        return original
+    xmin, ymin, xmax, ymax = CAD52_ZONES['west_clip_m']
+    retained = []
+    for x, y, x1, y1 in original:
+        dx, dy = x1 - x, y1 - y
+        cuts = {0., 1.}
+        for start, delta, bounds in ((x, dx, (xmin, xmax)), (y, dy, (ymin, ymax))):
+            if abs(delta) > 1e-9:
+                cuts.update(t for edge in bounds if 0 < (t := (edge - start) / delta) < 1)
+        cuts = sorted(cuts)
+        for a, b in zip(cuts, cuts[1:]):
+            mid = (a + b) / 2
+            if xmin <= x + mid * dx <= xmax and ymin <= y + mid * dy <= ymax:
+                continue
+            retained.append((x + a * dx, y + a * dy, x + b * dx, y + b * dy))
+    return retained + CAD52_ZONES['west_plan_lines'][family]
+
+
+def floor_agv_paths(floor):
+    return CAD52_FLOOR1['segments'] if floor == 1 else L['agv_paths']
+
+
+# Outbound buffer of the "UNPACK BOX SAU XUẤT KHO" stations (user mark-up 08/12/2026 on the 3D view: "vị trí buffer
+# sau xuất kho mỗi trạm có 3 vị trí"): one column of UNPACK_POSITIONS pallet places in the free strip east of every
+# U2 put-away station. The pallet AGV sets each outbound pallet on a free place; the worker unpacks it there (no
+# second move) and hands the cartons to the station. ASSUMPTION: the column x and the 1.15 m pitch are read from the
+# mark-up, not dimensioned in CAD 5.2 1. Single coordinate source for the scene, the dispatcher and the Z05 workers.
+PALLETISING_WALK_X = (-3.57, -2.52, -1.47)   # CAD 5.2 1 palletising columns east of the *U758 belt end (x -3.9)
+PALLETISING_WALK_Y = -.45                     # north of the empty-pallet row (y -1.97..-0.77)
+UNPACK_X = -5.9           # pallet centre (pallet 1.2 m along x: -6.5..-5.3; U2 carton drop at x -7.42)
+UNPACK_PITCH = 1.15       # pallet 1.0 m along y + 0.15 m gap
+UNPACK_POSITIONS = 3
+Z05_FORKLIFT_HOME = (-3.11, 37.295)   # pallet AGV parking, the former unpack zone beside the output gates
+
+
+def unpack_station_spots():
+    """Centre (x, y) of the buffer column of every U2 station, north to south (same order as U2_WORKERS)."""
+    return [(UNPACK_X, w['y']) for w in U2_WORKERS]
+
+
+def unpack_position_xy(spot, slot, n=UNPACK_POSITIONS):
+    """Pallet place `slot` (0 = north) of the buffer column centred on `spot`."""
+    return spot[0], spot[1] + UNPACK_PITCH * ((n - 1) / 2 - slot)
+
+
+def unpack_buffer_xy(spot, slot):
+    return unpack_position_xy(spot, slot)
+
+
+def unpack_groups(n_ports=2):
+    """Buffer columns per output port: the U2 row split into n_ports contiguous halves, north half -> port 0 (its
+    gate is the northern one, y 41.7; port 1 y 33.7)."""
+    spots = unpack_station_spots()
+    k, r = divmod(len(spots), n_ports)
+    out, i = [], 0
+    for p in range(n_ports):
+        m = k + (1 if p < r else 0)
+        out.append(spots[i:i + m]); i += m
+    return out
+
+
+def unpack_station_rect(spot, n=UNPACK_POSITIONS):
+    half = UNPACK_PITCH * (n - 1) / 2 + .6
+    return [spot[0] - .75, spot[1] - half, spot[0] + .75, spot[1] + half]
 LEVELS = C['output_levels']                  # floor elevations (m)
 FLOOR_H = LEVELS[1] - LEVELS[0]
 BELT_Z = .6                                  # CAD: "Bang tai Belt H=0.6m"
@@ -78,7 +150,7 @@ def tilted(x, y, z, sx, sy, sz, col, yaw, pitch):
 # ---------------------------------------------------------------- part libraries (local frames)
 def hollow_tray_parts(tx, z, col=TRAY):
     """5-sided open-top hollow blue plastic tote (580 x 415 x 260 mm) at (tx, 0) on shelf height z."""
-    wx, wy, h, tw, tb = .58, .415, .26, .022, .020
+    wx, wy, h, tw, tb = .40, .60, .30, .022, .020  # GP tote 600x400x300, rotated on the shelf
     return [
         (tx, 0., z + tb / 2, wx, wy, tb, col, 0),
         (tx, -(wy - tw) / 2, z + h / 2, wx, tw, h, col, 0),
@@ -91,15 +163,15 @@ def rack_parts(hollow_trays=False):
     p = []
     for sx in (-1, 1):
         for sy in (-1, 1): p.append((sx * .58, sy * .38, .85, .04, .04, 1.7, RACK_POST, 0))
-    for z in (.40, .74, 1.08, 1.42):
+    for z in (.38, .70, 1.02, 1.34):
         for sy in (-1, 1): p.append((0, sy * .38, z - .025, 1.2, .04, .05, RACK_BEAM, 0))
         p.append((0, 0, z - .0075, 1.16, .76, .015, RACK_POST, 0))
         for tx in (-.295, .295):
             if hollow_trays:
                 p.extend(hollow_tray_parts(tx, z))
             else:
-                p.append((tx, 0, z + .13, .58, .415, .26, TRAY, 0))
-                p.append((tx, 0, z + .264, .52, .36, .008, CARTON, 0))
+                p.append((tx, 0, z + .15, .40, .60, .30, TRAY, 0))
+                p.append((tx, 0, z + .304, .36, .56, .008, CARTON, 0))
     for sy in (-1, 1): p.append((0, sy * .38, 1.675, 1.2, .04, .05, RACK_BEAM, 0))
     return p
 
@@ -108,16 +180,16 @@ MED_YELLOW = '.96 .82 .10 1'; MED_WHITE = '.96 .96 .94 1'; MED_ORANGE = '.95 .42
 def loaded_rack_parts():
     """4-shelf rack with hollow blue trays filled with yellow medicine box clusters (exact med_box_parts geometry)."""
     p = rack_parts(hollow_trays=True)
-    for z in (.40, .74, 1.08, 1.42):
+    for z in (.38, .70, 1.02, 1.34):
         z_off = z + .16
         for tx in (-.295, .295):
             for m in range(3):
                 dx = (m - 1) * .165
                 for sx in (-.038, .038):
                     for sy in (-.078, .078):
-                        p.append((tx + dx + sx, sy, z_off + .035, .068, .145, .15, MED_YELLOW, 0))
-                        p.append((tx + dx + sx, sy, z_off - .065, .068, .145, .05, MED_WHITE, 0))
-                        p.append((tx + dx + sx, sy, z_off - .030, .070, .147, .02, MED_ORANGE, 0))
+                        p.append((tx - sy, dx + sx, z_off + .035, .145, .068, .15, MED_YELLOW, 0))
+                        p.append((tx - sy, dx + sx, z_off - .065, .145, .068, .05, MED_WHITE, 0))
+                        p.append((tx - sy, dx + sx, z_off - .030, .147, .070, .02, MED_ORANGE, 0))
     return p
 
 def u1_rack_parts():
@@ -335,8 +407,13 @@ def sort_loop(f):
     crosses = [c['rect'] for c in L['conveyors'] if c['block'] == '*U572' and keep(cx(c['rect'])) and cx(c['rect']) < end + .3]
     east = max(r[2] for r in crosses if abs(cx(r) - end) < .3)
     belts = [([c['rect'][0], c['rect'][1], min(c['rect'][2], east), c['rect'][3]], 'x') for c in L['conveyors'] if c['block'] in ('*U427', '*U429')]
-    belts += [(r, 'y') for r in crosses]
-    mods = [t for t in L['transfers'] if on_sort_loop(t) and keep(cx(t)) and cx(t) < east]
+    # CAD 5.2 keeps the end connections. Interior station branches
+    # start at the upper belt, with no drops to the lower belt.
+    upper = next(c['rect'] for c in L['conveyors'] if c['block'] == '*U429')
+    west = min(branch_x)
+    belts += [(r, 'y') for r in crosses if abs(cx(r) - west) < .3 or abs(cx(r) - end) < .3]
+    mods = [t for t in L['transfers'] if on_sort_loop(t) and keep(cx(t)) and cx(t) < east
+            and (cy(t) >= upper[1] or abs(cx(t) - west) < .3 or abs(cx(t) - end) < .3)]
     return belts, mods
 
 def carton_area(t): return cy(t) < FEEDER_Y[0] - .3   # roller modules on the floor-1 carton line
@@ -346,16 +423,19 @@ def people():
     out = [dict(w) for w in L['workers']]
     # z05_workers_per_floor: workers split evenly over the unpack zones (CAD: 2 per zone at +/-0.95 m of its centre;
     # a 3rd / 4th one stands at +/-1.9 m).
-    zones = L['unpack_zones']
-    per_zone = max(1, min(4, round(int(C.get('z05_workers_per_floor') or 2 * len(zones)) / len(zones))))
-    for z in zones:
-        spots = [s for s in L['pallet_spots'] if z[0] <= cx(s) <= z[2] and z[1] <= cy(s) <= z[3]]
-        y = sum(cy(s) for s in spots) / len(spots) if spots else cy(z)
-        wx = min(s[0] for s in spots) - .8 if spots else z[0] + .6
+    # Unpack workers wait on the west side of the buffer columns (between the pallets and the U2 carton drop), split
+    # evenly over the two halves of the U2 row (one half per output port).
+    groups = unpack_groups()
+    per_zone = max(1, min(4, round(int(C.get('z05_workers_per_floor') or 2 * len(groups)) / len(groups))))
+    for g in groups:
+        y = sum(s[1] for s in g) / len(g)
         for dy in (.95, -.95, 1.9, -1.9)[:per_zone]:
-            out.append({'x': wx, 'y': y + dy, 'area': 'unpack', 'yaw': 0.})
+            out.append({'x': UNPACK_X - 1.02, 'y': y + dy, 'area': 'unpack', 'yaw': 0.})
     pick = [s for s in L['pallet_spots'] if cy(s) < 0]
-    if pick:
+    import cad52_station_points as CAD52P
+    if CAD52P.cad521_floor1_active():   # CAD 5.2 1 palletising area (controller.pallet_pick_supervisor_loop walks it)
+        out.append({'x': PALLETISING_WALK_X[0], 'y': PALLETISING_WALK_Y, 'area': 'pallet_pick', 'yaw': -math.pi / 2})
+    elif pick:
         out.append({'x': sum(cx(s) for s in pick) / len(pick), 'y': max(s[3] for s in pick) + .9, 'area': 'pallet_pick', 'yaw': -math.pi / 2})
     for w in out:
         if 'yaw' not in w:
@@ -414,7 +494,6 @@ def agv_homes(default, n_stations, key):
 
 U1_AGV_HOME_BRANCHES = agv_homes((1, 4), len(U1_BRANCHES), 'u1_agvs_per_floor')
 U2_AGV_HOME_STATIONS = agv_homes((1, 4), len(U2_RACKS_Y), 'u2_agvs_per_floor')
-P1_AGV_HOME_STATIONS = agv_homes((1, 3, 5, 8, 10, 12), len(L['stations']), 'p1_agvs_per_floor')
 
 # P1 picking stations (14 stations per floor: 0..6 North row, 7..13 West row) <-> Kho 04 & Khu 06
 P1_STATIONS = L['stations']
@@ -435,6 +514,86 @@ P1_CELL_MAP = {
     12: (21.455, (-42.668, -41.367), 22.464),
     13: (20.561, (-40.067, -38.766), 19.059),
 }
+for _k, _st in enumerate(P1_STATIONS):
+    _st.setdefault('row', 0 if _k < 7 else 1)          # 0 = North row (faces south), 1 = West row (faces east)
+
+
+def _mirror_station(st, axis, value, shift=0.):
+    """Copy of a CAD station mirrored across the line x = value (axis 'x') or y = value (axis 'y'), then moved by
+    `shift` along that line: the second picking row of the proposal's 30 stations / floor (ASSUMED positions)."""
+    def pt(x, y):
+        return (2 * value - x, y + shift) if axis == 'x' else (x + shift, 2 * value - y)
+
+    def rect(r):
+        (x0, y0), (x1, y1) = pt(r[0], r[1]), pt(r[2], r[3])
+        return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+    out = {k: (rect(v) if isinstance(v, list) and len(v) == 4 and not isinstance(v[0], list) else
+               [rect(q) for q in v] if isinstance(v, list) and v and isinstance(v[0], list) else v) for k, v in st.items()}
+    out['mirrored'], out['assumed'] = True, True
+    return out
+
+
+def _extra_stations(n_extra):
+    """Second North row mirrored across the corridors y = 44.191 / 45.291 and second West row mirrored across
+    x = -45.706 / -44.188 (on the outer band of Kho 04; latent AGVs drive under racks). 8 + 8 for 30 stations."""
+    north, west = P1_STATIONS[:7], P1_STATIONS[7:14]
+    out = [_mirror_station(s, 'y', 44.741) for s in north]
+    out.append(_mirror_station(north[2], 'y', 44.741, -4.0))      # one more at the west end of the row
+    out += [_mirror_station(s, 'x', -44.947) for s in west]
+    out.append(_mirror_station(west[6], 'x', -44.947, -4.0))      # one more at the south end of the row
+    for k, s in enumerate(out):
+        s['row'] = 0 if k < 8 else 1
+    return out[:n_extra]
+
+
+P1_STATIONS_CAD = len(P1_STATIONS)
+_n_p1 = int(C.get('p1_stations_per_floor') or P1_STATIONS_CAD)
+if _n_p1 == 10:
+    # The five North and five West desks on the selected CAD 5.2 floor-1 plan.
+    # Register the existing station assemblies to the CAD desk-label coordinates.
+    _old_map = P1_CELL_MAP
+    P1_CELL_MAP = {}
+    _registered_stations = []
+    for _idx, (_old, _x, _y) in enumerate(PICK_DESKS):
+        _station = P1_STATIONS[_old]
+        _px, _py = local_xy(_x, _y)
+        _dx = _px - cx(_station['desk'])
+        _dy = _py - cy(_station['desk'])
+        _moved = dict(_station)
+        for _key in ('desk', 'desk_ext', 'monitor', 'rack', 'trolley'):
+            if _station.get(_key):
+                _moved[_key] = [v + (_dx if j % 2 == 0 else _dy) for j, v in enumerate(_station[_key])]
+        for _key in ('desk_cells', 'posts', 'mark'):
+            _moved[_key] = [[v + (_dx if j % 2 == 0 else _dy) for j, v in enumerate(r)] for r in _station[_key]]
+        _registered_stations.append(_moved)
+        P1_CELL_MAP[_idx] = _old_map[_old]
+    P1_STATIONS = _registered_stations
+elif _n_p1 < P1_STATIONS_CAD:
+    P1_STATIONS = P1_STATIONS[:_n_p1]
+    P1_CELL_MAP = {i: P1_CELL_MAP[i] for i in range(_n_p1)}
+P1_AGV_HOME_STATIONS = agv_homes(
+    (1, 3, 4, 6, 8, 9) if _n_p1 == 10 else tuple(i for i in (1, 3, 5, 8, 10, 12) if i < _n_p1),
+    min(_n_p1, P1_STATIONS_CAD), 'p1_agvs_per_floor')
+if _n_p1 > P1_STATIONS_CAD:
+    P1_STATIONS = P1_STATIONS + _extra_stations(_n_p1 - P1_STATIONS_CAD)
+    _taken = {(round(c['x'], 3), round(c['y'], 3)) for cells in
+              [[next(c for c in L['rack_cells'] if round(c['x'], 3) == rx and round(c['y'], 3) == cy) for rx in xs]
+               for cy, xs, _ in P1_CELL_MAP.values()] for c in cells}
+    _taken |= {(round(c['x'], 3), round(c['y'], 3)) for cells in list(U1_BRANCH_CELLS.values()) + list(U2_STATION_CELLS.values())
+               for c in cells}
+    for _k in range(P1_STATIONS_CAD, len(P1_STATIONS)):
+        # 2 free Kho 04 cells side by side in one row, nearest to the station rack; corridor of the parent row
+        _st = P1_STATIONS[_k]
+        _rx, _ry = (_st['rack'][0] + _st['rack'][2]) / 2, (_st['rack'][1] + _st['rack'][3]) / 2
+        _rows = {}
+        for c in L['rack_cells']:
+            key = (round(c['x'], 3), round(c['y'], 3))
+            if key not in _taken:
+                _rows.setdefault(key[1], []).append(key[0])
+        _best = min(((cy, a, b) for cy, xs in _rows.items() for a, b in zip(sorted(xs), sorted(xs)[1:]) if abs(b - a) < 1.4),
+                    key=lambda t: math.hypot((t[1] + t[2]) / 2 - _rx, t[0] - _ry))
+        _taken |= {(_best[1], _best[0]), (_best[2], _best[0])}
+        P1_CELL_MAP[_k] = (_best[0], (_best[1], _best[2]), 44.191 if _st['row'] == 0 else P1_CELL_MAP[min(_k - 15, 13)][2])
 P1_STATION_CELLS = {
     st_idx: [next(c for c in L['rack_cells'] if round(c['x'], 3) == rx and round(c['y'], 3) == cy_row) for rx in xs]
     for st_idx, (cy_row, xs, _) in P1_CELL_MAP.items()
@@ -461,26 +620,41 @@ def east_interface(s):
     """Wall / post on the east face towards the 4-way store, south part (y < 0): open on floor 1 (agreed)."""
     return min(s[0], s[2]) > -1.3 and max(s[1], s[3]) < .3
 
-def floor_common():
+def floor_common(floor=None):
     v = []
-    for s in L['plan_lines'].get('wall', []):
+    for s in floor_plan_lines(floor, 'wall'):
         if not east_interface(s): v.append(line_box(s, .06, .05, WALL))
-    for s in L['plan_lines'].get('door', []): v.append(line_box(s, .03, .02, DOOR))
-    for s in L['plan_lines'].get('fixture', []): v.append(line_box(s, .02, .015, FIXTURE))
-    for s in L['agv_paths']: v.append(line_box(s, .05, .004, ROUTE))
+    for s in floor_plan_lines(floor, 'door'): v.append(line_box(s, .03, .02, DOOR))
+    for s in floor_plan_lines(floor, 'fixture'): v.append(line_box(s, .02, .015, FIXTURE))
+    for s in floor_agv_paths(floor): v.append(line_box(s, .05, .004, ROUTE))
     for c in L['columns']: v.append(rect_box(c, 0, FLOOR_H - .15, CONCRETE))         # structural, 8.3 m grid
     for c in L.get('wall_posts', []):
         if not east_interface(c): v.append(rect_box(c, 0, FLOOR_H - .15, CONCRETE))
     _loaded_parts = loaded_rack_parts()
     for r in K04_STATIC_STOCK_CELLS:
         v += place(_loaded_parts, r['x'], r['y'], r['yaw'])
-    for st in L['stations']:
+    def workstation(x, y, north=True):
+        return [
+            box(nm('unpack_desk'), x, y, .43, 1.2 if north else .65,
+                .65 if north else 1.2, .86, DESK),
+            box(nm('unpack_top'), x, y, .87, 1.2 if north else .65,
+                .65 if north else 1.2, .045, DESK_TOP),
+            box(nm('pc'), x, y, .96, .22, .30, .22, LEG),
+            box(nm('monitor'), x, y, 1.24, .48 if north else .07,
+                .07 if north else .48, .30, SCREEN),
+        ]
+
+    for st in P1_STATIONS:
         if st['desk']: v.append(rect_box(st['desk'], 0, .83, DESK)); v.append(rect_box(st['desk'], .83, .85, DESK_TOP))
         for c in st['desk_cells']: v.append(rect_box(c, .85, 1.07, BIN, .015))   # ASSUMPTION: bins 220 mm on an 850 mm desk
         if st.get('desk_ext'): v.append(rect_box(st['desk_ext'], 0, .85, DESK))
         if st['monitor']:
             m = st['monitor']
             v.append(box(nm('mp'), cx(m), cy(m), .6, .04, .04, 1.2, LEG)); v.append(rect_box(m, 1.2, 1.55, SCREEN))
+        if st['desk']:
+            v.append(box(nm('pc'), cx(st['desk']), cy(st['desk']), .93, .22, .30, .16, LEG))
+            if not st['monitor']:
+                v.append(workstation(cx(st['desk']), cy(st['desk']), st['row'] == 0)[-1])
         for q in st['posts']:
             if max(q[2] - q[0], q[3] - q[1]) > .4: v.append(rect_box(q, .95, 1.0, TAPE_Y))
             else: v.append(rect_box(q, 0, 1.1, TAPE_Y))
@@ -488,8 +662,12 @@ def floor_common():
     for w in people():
         if w['area'] not in FLOOR1_AREAS and w['area'] not in ANIMATED_WORKER_AREAS:
             v += place(person_parts(), w['x'], w['y'], w['yaw'])
-    for s in L['pallet_spots']:
-        if cy(s) >= 0: v += spot_marks(s)
+    for spot in unpack_station_spots():   # outbound buffer: 3 pallet places beside every U2 station (unpacked in place)
+        for slot in range(UNPACK_POSITIONS):
+            bx, by = unpack_position_xy(spot, slot)
+            v += spot_marks([bx - .6, by - .5, bx + .6, by + .5])
+        x0, y0, x1, y1 = unpack_station_rect(spot)
+        for e in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)): v.append(line_box(e, .06, .004, TAPE_Y))
     for s_idx, (kx, ky) in enumerate(K06_SLOTS_XY):   # trolleys here are movable models (k06_trolley_*)
         v += spot_marks([kx - .62, ky - .42, kx + .62, ky + .42])
     for cx_b, cy_b in AGV_CHARGING_BAYS_XY:
@@ -497,9 +675,18 @@ def floor_common():
         v.append(box(nm('chgpad'), cx_b, cy_b, .008, .60, .55, .012, '.85 .62 .12 1'))
         v.append(box(nm('chgpost'), cx_b, cy_b + .68, .50, .24, .20, 1.00, '.18 .22 .26 1'))
         v.append(box(nm('chgled'), cx_b, cy_b + .57, .86, .12, .02, .07, '.10 .85 .35 1'))
-    for z in L['unpack_zones']:
-        x0, y0, x1, y1 = z
-        for e in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)): v.append(line_box(e, .06, .004, TAPE_Y))
+    if _n_p1 == 10:
+        # Approximate placement next to the existing unpack work areas.
+        if floor == 1:
+            for point in UNPACK_SORTING:
+                v.extend(workstation(*local_xy(*point)))
+            for point in UNPACK_OUTBOUND:
+                v.extend(workstation(*local_xy(*point), north=False))
+        else:
+            for branch in U1_BRANCHES:
+                v.extend(workstation(cx(branch) + .55, U1_RACK_Y - .8))
+            for y in U2_RACKS_Y:
+                v.extend(workstation(U2_RACK_X + 1.0, y, north=False))
     belts = [(c['rect'], c['axis']) for c in L['conveyors'] if c['block'] not in FLOOR1_ONLY_BLOCKS | SPIRAL_ZONE_BLOCKS | SORT_LOOP_BLOCKS]
     v += conveyor_set(belts, [t for t in L['transfers'] if not on_feeder(t) and not carton_area(t) and not on_sort_loop(t)])
     if not MOVABLE:
@@ -539,12 +726,13 @@ def floor_extra(f):
             if c['block'] == '*U753': v += incline(c['rect'])
         for w in people():
             if w['area'] in FLOOR1_AREAS and w['area'] not in ANIMATED_WORKER_AREAS: v += place(person_parts(), w['x'], w['y'], w['yaw'])
-        for slot in C.get('inbound_pickup_slots', []):   # 8 even buffer zones near the 2 inbound lifts & forklifts
+        import cad52_station_points as CAD52P
+        for slot in CAD52P.floor1_pickup_slots(C.get('inbound_pickup_slots', [])):   # even-pallet buffer (CAD 5.2 1: 2 x 4 cells)
             x, y = slot[0], slot[1]
             yaw = slot[3] if len(slot) > 3 else math.pi / 2
             hx, hy = (.6, .5) if abs(math.sin(yaw)) < .5 else (.5, .6)
             v += spot_marks([x - hx, y - hy, x + hx, y + hy])
-        for x, y, yaw in C.get('loose_pallet_spots', []):   # loose-goods unpack spots (agreed, floor 1)
+        for x, y, yaw in CAD52P.floor1_loose_spots(C.get('loose_pallet_spots', [])):   # loose-goods unpack spots (agreed, floor 1)
             hx, hy = (.6, .5) if abs(math.sin(yaw)) < .5 else (.5, .6)
             v += spot_marks([x - hx, y - hy, x + hx, y + hy])
         for d in L['devices']:
@@ -568,23 +756,56 @@ def model(name, pose, visuals, static=True):
     return (f'<model name="{name}"><static>{"true" if static else "false"}</static><pose>{x} {y} {z} 0 0 {yaw}</pose>'
             f'<link name="body">{"".join(visuals)}</link></model>')
 
-def p1_trolley_xy_yaw(st_idx):
+def p1_row(st_idx):
+    """0 = North row (CAD stations 0..6 and their mirrored second row), 1 = West row."""
+    return P1_STATIONS[st_idx % len(P1_STATIONS)].get('row', 0 if st_idx < 7 else 1)
+
+# Packing desk layout: rack / AGV | worker | desk, with one trolley at each end of the desk (empty cartons at the
+# worker's end, finished cartons at the far end). The trolleys stand across the desk line (1.2 m side pointing away
+# from the rack), behind the posts / worker mark: the stations of a row touch each other (4 m pitch), so a trolley
+# in line with the desk would stand in the worker's place or in the next station.
+P1_TROLLEY_END_GAP = (.85, .45)   # desk end -> trolley centre along the desk: (empty, at the worker; finished, far end)
+P1_TROLLEY_BACK = 1.2             # desk edge on the rack side -> trolley centre, away from the rack
+
+def _p1_trolley_xy_yaw(st_idx, finished):
     st = P1_STATIONS[st_idx]
+    d = st['desk']
+    dcx, dcy = cx(d), cy(d)
+    rx, ry = cx(st['rack']), cy(st['rack'])
     mx = (min(q[0] for q in st['mark']) + max(q[2] for q in st['mark'])) / 2
     my = (min(q[1] for q in st['mark']) + max(q[3] for q in st['mark'])) / 2
-    if st_idx < 7:
-        return (mx + .35, my + .06, math.pi / 2)
-    return (mx - .05, my - .35, 0.)
+    gap = P1_TROLLEY_END_GAP[1 if finished else 0]
+    if d[2] - d[0] >= d[3] - d[1]:   # desk along x
+        su = 1 if mx > dcx else -1                 # towards the worker's end
+        sv = 1 if dcy > ry else -1                 # away from the rack
+        u = dcx + (-su if finished else su) * ((d[2] - d[0]) / 2 + gap)
+        return (u, (d[1] if sv > 0 else d[3]) + sv * P1_TROLLEY_BACK, math.pi / 2)
+    su = 1 if my > dcy else -1
+    sv = 1 if dcx > rx else -1
+    u = dcy + (-su if finished else su) * ((d[3] - d[1]) / 2 + gap)
+    return ((d[0] if sv > 0 else d[2]) + sv * P1_TROLLEY_BACK, u, 0.)
+
+def p1_trolley_xy_yaw(st_idx):
+    """Empty-carton trolley: at the worker's end of the desk."""
+    return _p1_trolley_xy_yaw(st_idx, False)
+
+def p1_finished_trolley_xy_yaw(st_idx):
+    """Finished-carton trolley: at the other end of the desk."""
+    return _p1_trolley_xy_yaw(st_idx, True)
 
 def models():
     out = []
     common = merge_boxes('ff_floor', floor_common())
+    ground = merge_boxes('ff_floor_cad52', floor_common(1))
     u1_agv_mesh = merge_boxes('ff_u1_agv', place(agv_parts(), 0, 0, 0))
     u1_rack_mesh = merge_boxes('ff_u1_rack', place(u1_rack_parts(), 0, 0, 0))
     p1_rack_mesh = merge_boxes('ff_p1_rack', place(p1_rack_parts(), 0, 0, 0))
     k04_loaded_rack_mesh = merge_boxes('ff_k04_loaded_rack', place(loaded_rack_parts(), 0, 0, 0))
     unpack_rack_mesh = merge_boxes('ff_unpack_rack', place(rack_parts(), 0, 0, 0))
     trolley_empty_mesh = merge_boxes('ff_trolley_empty', place(trolley_parts(with_cartons=False), 0, 0, 0))
+    finished_parts = trolley_parts(with_cartons=False)
+    finished_parts += [(0, side * .393, .32, 1.16, .022, .08, RACK_BEAM, 0) for side in (-1, 1)]
+    finished_trolley_mesh = merge_boxes('ff_trolley_finished', place(finished_parts, 0, 0, 0))
     z05_jack_mesh = merge_boxes('ff_z05_jack', place(jack_parts(), 0, 0, 0))
     z05_workers = sorted((w for w in people() if w['area'] == 'unpack'), key=lambda w: -w['y'])
     if MOVABLE:
@@ -593,7 +814,7 @@ def models():
     b = L['building']
     for k, zf in enumerate(LEVELS):
         f = k + 1
-        out.append(model(f'ff{f}_static', (0, 0, zf, 0), common))
+        out.append(model(f'ff{f}_static', (0, 0, zf, 0), ground if f == 1 else common))
         extra = floor_extra(f)
         if extra: out.append(model(f'ff{f}_extra', (0, 0, zf, 0), merge_boxes(f'ff_extra{f}', extra)))
         if k == 0:
@@ -631,15 +852,15 @@ def models():
             wy = U2_WORKERS[u2_idx]['y']
             ty = wy + .95 if u2_idx == 0 else wy - .95
             out.append(model(f'u2_trolley_{f}_{u2_idx}', (-7.95, ty, zf, math.pi / 2), trolley_empty_mesh, static=True))
-        # P1 picking stations (14 stations: 7 North + 7 West): shared 6-AGV pool (3 North + 3 West) + 14 racks + 14 spares + 14 trolleys.
+        # P1 picking stations share AGVs by row and have separate supply and finished-carton trolleys.
         for agv_k, home_st in enumerate(P1_AGV_HOME_STATIONS):
             st_h = P1_STATIONS[home_st]
             rx, ry = cx(st_h['rack']), cy(st_h['rack'])
-            agv_yaw = -math.pi / 2 if home_st < 7 else 0.
+            agv_yaw = -math.pi / 2 if p1_row(home_st) == 0 else 0.
             out.append(model(f'p1_agv_{f}_{agv_k}', (rx, ry, zf, agv_yaw), u1_agv_mesh, static=True))
         for st_idx, st in enumerate(P1_STATIONS):
             rx, ry = cx(st['rack']), cy(st['rack'])
-            ryaw = 0. if st_idx < 7 else math.pi / 2
+            ryaw = 0. if p1_row(st_idx) == 0 else math.pi / 2
             out.append(model(f'p1_rack_{f}_{st_idx}_0', (rx, ry, zf, ryaw), p1_rack_mesh, static=True))
             for r_idx in range(1, P1_RACKS_PER_STATION):
                 cell = P1_STATION_CELLS[st_idx][r_idx]
@@ -648,6 +869,8 @@ def models():
                 out.append(model(f'p1_rack_{f}_{st_idx}_{r_idx}', (rx, ry, -5., ryaw), p1_rack_mesh, static=True))
             tx, ty, tyaw = p1_trolley_xy_yaw(st_idx)
             out.append(model(f'p1_trolley_{f}_{st_idx}', (tx, ty, zf, tyaw), trolley_empty_mesh, static=True))
+            tx, ty, tyaw = p1_finished_trolley_xy_yaw(st_idx)
+            out.append(model(f'p1_finishedtrolley_{f}_{st_idx}', (tx, ty, zf, tyaw), finished_trolley_mesh, static=True))
         # Movable Kho 04 stock racks loaded with yellow medicine boxes (participate in P1 outbound picking).
         for k_idx, cell in enumerate(K04_MOVABLE_STOCK_CELLS):
             out.append(model(f'k04_stock_{f}_{k_idx}', (cell['x'], cell['y'], zf, cell.get('yaw', 0.)), k04_loaded_rack_mesh, static=True))

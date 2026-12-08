@@ -42,6 +42,8 @@ ROUTES = {
     'UNP-U2R': ('c+d', 'U2', 'Rack: tote đầy U2 → Kho 04 lưu trữ (d), rack tote trống → trạm U2 (c)'),
     'PK-P1R': ('e', 'P1', 'Rack: rack trống P1 → Kho 04, rack tote có hàng → bàn picking (e)'),
     'PK-P1T': ('f', 'P1', 'Trolley: trolley trống P1 → Khu 06, trolley thùng rỗng → bàn picking (f)'),
+    # p1_rack_visits_per_floor_per_shift: replaces PK-P1R
+    'PK-P1V': ('e', 'P1', 'Rack: rack có hàng Kho 04 → bàn picking, AGV chờ dưới gầm khi pick, rack về ô cũ (e)'),
 }
 
 
@@ -91,12 +93,12 @@ def storage_flow(p, K, days, S):
             if prefix and t.get('end_s') is not None and t['end_s'] < days * S:
                 d = int(t['end_s'] // S)
                 racks[d] += 1
-                units[d] += per_rack[prefix] * n
+                units[d] += t['units'] if prefix == 'PK-P1V' else per_rack[prefix] * n   # visit: units picked
         return {'rack': racks, 'lo': units}
 
     stations = len(K.LG.floors()) * len(K.LG.P1_STATIONS)
     return {'lo_moi_thung': n, 'muc_tieu_ra_ngay': p.get('storage_out_units_per_day'), 'lo_moi_rack_ra': K.P1_PER_RACK * n,
-            'so_ban_picking': stations, 'vao': side(('UNP-U1R', 'UNP-U2R')), 'ra': side(('PK-P1R',))}
+            'so_ban_picking': stations, 'vao': side(('UNP-U1R', 'UNP-U2R')), 'ra': side(('PK-P1R', 'PK-P1V'))}
 
 
 def load_controller(p, view=False):
@@ -117,7 +119,9 @@ def load_controller(p, view=False):
     target = p.get('storage_out_units_per_day')
     for key in ('u1_workers_per_station', 'u2_workers_per_station', 'p1_workers_per_station'):   # controller operator cycles
         K.C[key] = int(p.get(key) or 1)
-    for key in ('units_per_pack_carton', 'p1_pack_unit_s', 'p1_carton_handle_s'):
+    for key in ('units_per_pack_carton', 'p1_pack_unit_s', 'p1_carton_handle_s',
+                'storage_out_units_per_day', 'p1_rack_visits_per_floor_per_shift',   # P1 goods-to-person visits
+                'p1_racks_called_ahead', 'p1_rack_swap_in_s', 'p1_trolley_never_blocks'):
         K.C[key] = p.get(key)
     if target:   # daily units to take from the storage area -> packing cartons per picking desk
         stations = len(K.LG.floors()) * len(K.LG.P1_STATIONS)
@@ -204,7 +208,7 @@ class TransportModule:
                 K.poses[f'p1_rack_{f}_{st_idx}_0'] = (rx, ry, z0, ryaw)
                 t_pose = LG.p1_trolley_pose(f, st_idx)
                 K.poses[f'p1_trolley_{f}_{st_idx}'] = t_pose
-                for c_idx in range(K.TROLLEY_CAP):
+                for c_idx in range(K.P1_CARTON_MODELS):
                     K.poses[f'p1_carton_{f}_{st_idx}_{c_idx}'] = LG.trolley_carton_pose(t_pose, c_idx)
                 for m in range(max(1, K.P1_PER_RACK) * p1_mpc):
                     K.poses[f'p1_med_{f}_{st_idx}_{m}'] = LG.u1_med_on_rack((rx, ry, z0, ryaw), 1 if p1_mpc == 1 else m % p1_mpc, m // p1_mpc)
@@ -594,10 +598,13 @@ def summarize(m, wall_s):
     # Zone 05 / U2 per order
     unpack_start = {e['job']: e['demo_time_s'] for e in ev['Z05_PALLET_UNPACK_START']}
     unpack_cartons = {e['job']: e['cartons'] for e in ev['Z05_PALLET_UNPACK_START']}
+    # a returned pallet keeps its job id and can be unpacked again later: pair the latest start with the next end
     picked = {}
     for st in ('Z05_PALLET_EMPTY', 'Z05_PALLET_PARTIAL_RETURN'):
         for e in ev[st]:
-            picked.setdefault(e['job'], e['demo_time_s'])
+            s = unpack_start.get(e['job'])
+            if s is not None and e['demo_time_s'] >= s and e['job'] not in picked:
+                picked[e['job']] = e['demo_time_s']
     complete = {e['job']: e['demo_time_s'] for e in ev['COMPLETE']}
     u2_done = defaultdict(list)
     for e in ev['U2_CARTON_PLACED_ON_RACK']:
@@ -624,11 +631,18 @@ def summarize(m, wall_s):
         'P1': [(f'P1-T{f}-S{s + 1:02d}', worker(f'p1_{f}_{s}'), f) for f in floors for s in range(len(LG.P1_STATIONS))],
     }
     agvs = []
-    for aid in sorted(a for a in tr.agvs if a.startswith(('u1_agv_', 'u2_agv_', 'p1_agv_'))):
-        a = tr.agvs[aid]
+    fleet = {aid for pools in (K.U1_AGV_POOLS, K.U2_AGV_POOLS, K.P1_AGV_POOLS) for pool in pools.values() for aid, _ in pool.entries}
+    for aid in sorted(fleet | {a for a in tr.agvs if a.startswith(('u1_agv_', 'u2_agv_', 'p1_agv_'))}):
+        a = tr.agvs.get(aid) or {'pure_idle_pct': 100.0}      # never given a mission: idle the whole period
         agvs.append({'id': aid, 'nhom': aid.split('_')[0].upper(), 'tang': int(aid.split('_')[2]),
                      'chuyen': a.get('missions_completed', a.get('missions_started', 0)), 'quang_duong_m': a.get('total_distance_m', 0.0),
                      'lam_viec': a.get('active_pct', 0.0), 'cho': a.get('wait_pct', 0.0), 'ranh': a.get('pure_idle_pct', 0.0),
+                     # Hiệu suất = chạy + chờ (traffic / trong nhiệm vụ) + chờ pick tại trạm; rảnh = không nhiệm vụ, không sạc
+                     'cho_pick': a.get('hold_pct', 0.0), 'sac': a.get('charge_pct', 0.0),
+                     'hieu_suat': a.get('util_pct', a.get('active_pct', 0.0) + a.get('wait_pct', 0.0)),
+                     # breakdown of 'cho': path traffic / next rack waiting for a free desk / other waits inside a mission
+                     'giao_thong': a.get('traffic_pct', 0.0), 'cho_ban_trong': a.get('queue_pct', 0.0),
+                     'cho_khac': max(0.0, a.get('wait_pct', 0.0) - a.get('traffic_pct', 0.0) - a.get('queue_pct', 0.0)),
                      'sac_gio': a.get('charge_s', 0.0) / HOUR, 'pin_cuoi': a.get('battery_remaining_pct')})
     routes = []
     for prefix, (code, area, desc) in ROUTES.items():
@@ -640,6 +654,22 @@ def summarize(m, wall_s):
 
     def mean(rows, key):
         return sum(r[key] for r in rows) / len(rows) if rows else 0.0
+
+    # picking desks, goods-to-person visits: wait for the rack, time the rack stands at the desk, whole AGV mission
+    visits = {}
+    for floor in floors:
+        rec = [x for x in getattr(K, 'P1_VISIT_RECORDS', []) if x['floor'] == floor and in_p(x['end_s'])]
+        if not rec:
+            continue
+        cyc = [t['end_s'] - t['start_s'] for t in tr.agv_tasks if str(t['task_code']).startswith('PK-P1V-')
+               and t.get('floor') == floor and t.get('end_s') is not None and in_p(t['end_s'])]
+        visits[str(floor)] = {'luot': len(rec), 'doi_rack_s': mean(rec, 'wait_s'), 'pick_s': mean(rec, 'pick_s'),
+                              'nhiem_vu_s': sum(cyc) / len(cyc) if cyc else None,
+                              'doi_rack_pct': 100 * sum(x['wait_s'] for x in rec) / (len(LG.P1_STATIONS) * m.period),
+                              'so_tram': len(LG.P1_STATIONS), 'luot_yeu_cau_tram': float(p.get('p1_rack_visits_per_floor_per_shift') or 0) / len(LG.P1_STATIONS) * m.days,
+                              'ky_s': m.period,
+                              **{k: mean(rec, k) for k in ('wait_not_left_s', 'cho_xe_s', 'di_lay_s', 'cho_tram_s', 'cho_ra_s', 'cho_ra_traffic_s', 'doi_vao_s')},
+                              'goi_truoc': int(p.get('p1_racks_called_ahead') or 0)}
 
     p1_demand = int(p.get('p1_cartons_per_station_per_shift') or 0) * len(floors) * len(LG.P1_STATIONS)
     p1_times = sorted(e['demo_time_s'] for e in ev['P1_PACKED_CARTON_COMPLETED'])
@@ -742,7 +772,9 @@ def summarize(m, wall_s):
         'cong_nhan': {g: [{'id': i, 'tang': f, **v} for i, v, f in rows] for g, rows in groups.items()},
         'tb_cong_nhan': {g: {k: mean([v for _, v, _ in rows], k) for k in ('lam_viec', 'cho', 'ranh')} for g, rows in groups.items()},
         'agv': agvs,
-        'tb_agv': {g: {k: mean([a for a in agvs if a['nhom'] == g], k) for k in ('lam_viec', 'cho', 'ranh')} for g in ('U1', 'U2', 'P1')},
+        'p1_luot_rack': visits,
+        'tb_agv': {g: {k: mean([a for a in agvs if a['nhom'] == g], k) for k in ('lam_viec', 'cho', 'ranh', 'cho_pick', 'sac', 'hieu_suat', 'giao_thong', 'cho_ban_trong', 'cho_khac')}
+                   for g in ('U1', 'U2', 'P1')},
         'lo_tuyen': routes,
         'giao_thong_agv': dict(K.agv_traffic_stats),
         'p1_theo_tram': [{'tang': f, 'tram': s + 1, 'thung': m.p1_done[(f, s)]} for f in floors for s in range(len(LG.P1_STATIONS))],

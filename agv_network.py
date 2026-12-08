@@ -13,8 +13,16 @@
   placed into an empty position.
 """
 import asyncio
+import atexit
+import hashlib
 import heapq
+import inspect
 import math
+import os
+import pickle
+import sys
+import weakref
+from pathlib import Path
 
 import four_floor_scene as FF
 
@@ -24,6 +32,21 @@ TURN_COST = 3.0     # metres-equivalent penalty per 90 degree turn when planning
 K06_LINK = (-10.067, 13.795, -2.0, 13.795)
 
 def _key(x, y): return (round(x, 3), round(y, 3))
+
+# Routes kept on disk between runs (File 29 / 31 call enable_route_cache). A network's file is named by a signature of
+# its nodes, their adjacency in iteration order (it decides ties) and the source of the planner, so a changed layout or
+# planner never reads routes of another network. Off by default (unit tests, tools).
+_ROUTE_DIR = [None]
+_NETWORKS = weakref.WeakSet()
+
+def enable_route_cache(directory):
+    if _ROUTE_DIR[0] is None:
+        atexit.register(save_route_caches)
+    _ROUTE_DIR[0] = Path(directory)
+
+def save_route_caches():
+    for net in list(_NETWORKS):
+        net._save_routes()
 
 class Network:
     def __init__(self, segments, targets=()):
@@ -69,6 +92,64 @@ class Network:
             self.conflict[k] = {m for dx in (-1, 0, 1) for dy in (-1, 0, 1) for m in grid.get((gx + dx, gy + dy), ())
                                 if math.dist(self.pos[m], (x, y)) < CLEAR}
         self._cache = {}
+        self._edges = {}
+        self._disk = None          # path of this network's route file once loaded (enable_route_cache)
+        self._new_routes = 0
+        _NETWORKS.add(self)
+
+    def _signature(self):
+        # The platform is part of the key: Windows and Linux maths libraries may differ in the last bit of atan2,
+        # which can pick another route of equal cost, so each platform keeps the routes it computes itself.
+        h = hashlib.sha1(repr((STEP, CLEAR, TURN_COST, sys.platform, sys.implementation.name)).encode())
+        for f in (Network.route, Network._edges_of, Network._trunk_penalty):
+            h.update(inspect.getsource(f).encode())
+        for k, p in self.pos.items():
+            h.update(repr((k, p, tuple(self.adj[k]))).encode())
+        return h.hexdigest()[:20]
+
+    def _load_routes(self):
+        self._disk = _ROUTE_DIR[0] / f'agv_routes_{self._signature()}.pkl'
+        try:
+            with open(self._disk, 'rb') as f:
+                stored = pickle.load(f)
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ValueError):
+            return
+        for key, path in stored.items():
+            self._cache.setdefault(key, path)
+
+    def _save_routes(self):
+        if self._disk is None or not self._new_routes:
+            return
+        try:
+            with open(self._disk, 'rb') as f:
+                merged = pickle.load(f)         # another run may have added routes meanwhile
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ValueError):
+            merged = {}
+        merged.update(self._cache)
+        try:
+            self._disk.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._disk.with_name(f'{self._disk.stem}.{os.getpid()}.tmp')
+            with open(tmp, 'wb') as f:
+                pickle.dump(merged, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, self._disk)
+            self._new_routes = 0
+        except OSError:
+            pass
+
+    def _edges_of(self, u):
+        """Out-edges of node u, in the iteration order of self.adj[u]: (v, heading, length, trunk penalty).
+        Computed once per node with the same expressions route() used per relaxation (identical floats and order,
+        so identical routes); the network is not changed after __init__."""
+        e = self._edges.get(u)
+        if e is None:
+            xu, yu = self.pos[u]
+            e = []
+            for v in self.adj[u]:
+                xv, yv = self.pos[v]
+                e.append((v, round(math.atan2(yv - yu, xv - xu), 2), math.dist((xu, yu), (xv, yv)),
+                          self._trunk_penalty(xu, yu, xv, yv)))
+            e = self._edges[u] = tuple(e)
+        return e
 
     @staticmethod
     def _param(s, px, py, tol=2e-3):
@@ -127,31 +208,29 @@ class Network:
     def route(self, a, b):
         """Node keys from a to b, shortest length with a penalty per change of direction."""
         if (a, b) in self._cache: return self._cache[(a, b)]
-        def heading(u, v):
-            return round(math.atan2(self.pos[v][1] - self.pos[u][1], self.pos[v][0] - self.pos[u][0]), 2)
+        if self._disk is None and _ROUTE_DIR[0] is not None:
+            self._load_routes()
+            if (a, b) in self._cache: return self._cache[(a, b)]
+        # Dijkstra over (node, heading) states. The edge terms come from _edges_of (cached); the sum keeps the
+        # original left-to-right order d + length + trunk + turn, so costs, ties and the chosen route are unchanged.
+        edges = self._edges_of; remainder = math.remainder; two_pi = 2 * math.pi
+        heappop, heappush = heapq.heappop, heapq.heappush
         start = (a, None); dist = {start: 0.0}; prev = {}; pq = [(0.0, 0, start)]; n = 0; end = None
+        get = dist.get
         while pq:
-            d, _, state = heapq.heappop(pq)
-            if d > dist.get(state, 1e18): continue
+            d, _, state = heappop(pq)
+            if d > get(state, 1e18): continue
             u, h = state
             if u == b: end = state; break
-            xu, yu = self.pos[u]
-            for v in self.adj[u]:
-                hv = heading(u, v)
-                xv, yv = self.pos[v]
-                nd = (
-                    d
-                    + math.dist((xu, yu), (xv, yv))
-                    + self._trunk_penalty(xu, yu, xv, yv)
-                    + (TURN_COST if h is not None and abs(math.remainder(hv - h, 2 * math.pi)) > .05 else 0.)
-                )
+            for v, hv, length, trunk in edges(u):
+                nd = d + length + trunk + (TURN_COST if h is not None and abs(remainder(hv - h, two_pi)) > .05 else 0.)
                 ns = (v, hv)
-                if nd < dist.get(ns, 1e18):
-                    dist[ns] = nd; prev[ns] = state; n += 1; heapq.heappush(pq, (nd, n, ns))
+                if nd < get(ns, 1e18):
+                    dist[ns] = nd; prev[ns] = state; n += 1; heappush(pq, (nd, n, ns))
         if end is None: raise RuntimeError(f'No CAD AGV path between {self.pos[a]} and {self.pos[b]}')
         path = [end[0]]; s = end
         while s in prev: s = prev[s]; path.append(s[0])
-        path.reverse(); self._cache[(a, b)] = path
+        path.reverse(); self._cache[(a, b)] = path; self._new_routes += 1
         return path
 
     def plan(self, start_xy, end_xy):
@@ -319,5 +398,5 @@ class Spots:
     async def _notify(self):
         async with self.cond: self.cond.notify_all()
 
-def segments():
-    return [tuple(s) for s in FF.L['agv_paths']] + [K06_LINK]
+def segments(floor=None):
+    return [tuple(s) for s in FF.floor_agv_paths(floor)] + [K06_LINK]

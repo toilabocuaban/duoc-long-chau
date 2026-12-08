@@ -84,7 +84,7 @@ def route(dest, x_start, branch):
         pts.append((entry, Y_MAIN, zc(dest)))
     b = BRANCHES[branch % len(BRANCHES)]; bx = FF.cx(b)
     if bx > entry + .3: raise ValueError(f'Branch x={bx:.2f} is east of the floor-{dest} loop end {entry:.2f}')
-    pts += [(bx, Y_MAIN, zc(dest)), (bx, Y_UPPER, zc(dest)), (bx, b[3] - .3, zc(dest))]
+    pts += [(entry, Y_UPPER, zc(dest)), (bx, Y_UPPER, zc(dest)), (bx, b[3] - .3, zc(dest))]
     return pts
 
 # ---------------------------------------------------------------- operator animation (kinematic, agreed)
@@ -204,17 +204,17 @@ def u1_med_in_carton(carton_pose, m):
     dx = (m - (U1_MED_PER_CARTON - 1) / 2) * .10
     return (cx + dx, cy, cz + .05, 0.)
 
-_RACK_SHELF_Z = (U1_RACK_CARTON_Z, 0.90, 0.56, 1.58)
+_RACK_SHELF_Z = (1.18, 0.86, 0.54, 1.50)  # medicine centres in the four GP-size totes
 
 def u1_med_on_rack(rack_pose, m, tray_slot=0):
     """World pose (x, y, z, yaw) of yellow medicine box m (0..2) inside a hollow blue tray on a U1/U2/P1 rack."""
     rx, ry, rz = rack_pose[:3]
     ryaw = rack_pose[3] if len(rack_pose) > 3 else 0.
     tx = -.295 if tray_slot % 2 == 0 else .295
-    dx_local = tx + (m - (U1_MED_PER_CARTON - 1) / 2) * .165
-    dx, dy = _rot(ryaw, (dx_local, 0.))
+    dy_local = (m - (U1_MED_PER_CARTON - 1) / 2) * .165
+    dx, dy = _rot(ryaw, (tx, dy_local))
     z_off = _RACK_SHELF_Z[(tray_slot // 2) % len(_RACK_SHELF_Z)]
-    return (rx + dx, ry + dy, rz + z_off, ryaw)
+    return (rx + dx, ry + dy, rz + z_off, ryaw + math.pi/2)
 
 def u1_carton_on_rack(rack_pose, slot=0):
     """World pose (x, y, z, yaw) of the first medicine box / slot in a hollow blue tray on a U1 rack."""
@@ -345,8 +345,12 @@ _TROLLEY_SLOTS_LOCAL = tuple(
     for lx in (-.24, .24)
 )
 
+# The 3D trolley (1200 x 800 x 1700 mm) shows 20 cartons (5 layers x 2x2). trolley_capacity (64) is counted by the
+# logic only: carton models are reused, so at most TROLLEY_VISIBLE_SLOTS cartons of one trolley are drawn.
+TROLLEY_VISIBLE_SLOTS = min(TROLLEY_CAPACITY, len(_TROLLEY_SLOTS_LOCAL))
+
 def trolley_carton_pose(trolley_pose, slot=0):
-    """World pose (x, y, z, yaw) of empty carton slot (0..19) stacked inside a wire-mesh trolley (5 layers x 2x2)."""
+    """World pose (x, y, z, yaw) of carton display slot (0..19) stacked inside a wire-mesh trolley (5 layers x 2x2)."""
     tx, ty, tz = trolley_pose[:3]
     tyaw = trolley_pose[3] if len(trolley_pose) > 3 else 0.
     lx, ly, lz = _TROLLEY_SLOTS_LOCAL[slot % len(_TROLLEY_SLOTS_LOCAL)]
@@ -397,7 +401,7 @@ def u2_k06_route(start_xyz, end_xyz, u2_idx=0):
 
 def p1_worker_id(floor, st_idx):
     """Unique integer ID for animated P1 picking worker on (floor 1..4, st_idx 0..13)."""
-    return 400 + floor * 20 + (st_idx % len(P1_STATIONS))
+    return 400 + floor * 40 + (st_idx % len(P1_STATIONS))   # up to 40 stations / floor
 
 def p1_station(floor, st_idx):
     """(x, y, yaw, z0) of P1 picking worker on (floor 1..4, st_idx 0..13), standing between desk and trolley."""
@@ -405,7 +409,7 @@ def p1_station(floor, st_idx):
     st = P1_STATIONS[idx]
     dx, dy = FF.cx(st['desk']), FF.cy(st['desk'])
     z0 = LEVELS[floor - 1]
-    if idx < 7:
+    if FF.p1_row(idx) == 0:
         return (dx + .98, dy, -math.pi / 2, z0)
     return (dx, dy - .98, 0., z0)
 
@@ -413,7 +417,7 @@ def p1_rack_pose(floor, st_idx):
     """Initial pose (x, y, z, yaw) of the P1 rack at st['rack'] on (floor 1..4, st_idx 0..13)."""
     idx = st_idx % len(P1_STATIONS)
     st = P1_STATIONS[idx]
-    return (FF.cx(st['rack']), FF.cy(st['rack']), LEVELS[floor - 1], 0. if idx < 7 else math.pi / 2)
+    return (FF.cx(st['rack']), FF.cy(st['rack']), LEVELS[floor - 1], 0. if FF.p1_row(idx) == 0 else math.pi / 2)
 
 def p1_trolley_pose(floor, st_idx):
     """Initial pose (x, y, z, yaw) of the P1 trolley at st['mark'] on (floor 1..4, st_idx 0..13)."""
@@ -427,19 +431,34 @@ def p1_active_carton_pose(floor, st_idx):
     st = P1_STATIONS[idx]
     dx, dy = FF.cx(st['desk']), FF.cy(st['desk'])
     z = LEVELS[floor - 1] + .85 + CARTON[2] / 2
-    if idx < 7:
+    if FF.p1_row(idx) == 0:
         return (dx + .45, dy - .18, z, 0.)
     return (dx + .18, dy - .45, z, math.pi / 2)
 
-def p1_aside_carton_pose(floor, st_idx):
-    """World pose (x, y, z, yaw) further onto the P1 desk where the packed carton is set aside before disappearing."""
+def p1_aside_carton_pose(floor, st_idx, slot=0):
+    """World pose of a packed carton on the finished-carton trolley."""
+    idx = st_idx % len(P1_STATIONS)
+    x, y, yaw = FF.p1_finished_trolley_xy_yaw(idx)
+    return trolley_carton_pose((x, y, LEVELS[floor - 1], yaw), slot)
+
+def p1_finished_walk(floor, st_idx):
+    """Walk (x, y) points of the P1 picker from its place to the finished-carton trolley at the far end of the desk:
+    a step back behind the desk (away from the rack), then along the desk to the near side of the trolley."""
     idx = st_idx % len(P1_STATIONS)
     st = P1_STATIONS[idx]
-    dx, dy = FF.cx(st['desk']), FF.cy(st['desk'])
-    z = LEVELS[floor - 1] + .85 + CARTON[2] / 2
-    if idx < 7:
-        return (dx - .15, dy + .10, z, 0.)
-    return (dx - .10, dy + .15, z, math.pi / 2)
+    d = st['desk']
+    sx, sy = p1_station(floor, idx)[:2]
+    fx, fy, _ = FF.p1_finished_trolley_xy_yaw(idx)
+    reach = .4 + .3   # trolley half width across the desk line + standing distance
+    if d[2] - d[0] >= d[3] - d[1]:
+        sv = 1 if FF.cy(d) > FF.cy(st['rack']) else -1
+        lane = (d[3] if sv > 0 else d[1]) + sv * .35
+        stop = fx - (1 if fx > FF.cx(d) else -1) * reach
+        return [(sx, sy), (sx, lane), (stop, lane)]
+    sv = 1 if FF.cx(d) > FF.cx(st['rack']) else -1
+    lane = (d[2] if sv > 0 else d[0]) + sv * .35
+    stop = fy - (1 if fy > FF.cy(d) else -1) * reach
+    return [(sx, sy), (lane, sy), (lane, stop)]
 
 def p1_med_in_carton(carton_pose, m):
     """World pose (x, y, z, yaw) of yellow medicine box m (0..2) packed inside a carton on the P1 desk."""
@@ -473,7 +492,7 @@ def p1_agv_route(start_xyz, end_xyz, st_idx):
     c1 = corr_y if (abs(x1 - rx) < 1e-2 and abs(y1 - ry) < 1e-2) else _cell_corridor_y(y1, corr_y)
     c2 = corr_y if (abs(x2 - rx) < 1e-2 and abs(y2 - ry) < 1e-2) else _cell_corridor_y(y2, corr_y)
     raw = [(x1, y1, z)]
-    if idx >= 7:
+    if FF.p1_row(idx) == 1:
         if abs(x1 - rx) < 1e-2 and abs(y1 - c1) > 1e-2:
             raw += [(-45.706, y1, z), (-45.706, c1, z)]
         elif abs(y1 - c1) > 1e-2:
@@ -483,7 +502,7 @@ def p1_agv_route(start_xyz, end_xyz, st_idx):
             raw.append((x1, c1, z))
     if abs(c1 - c2) > 1e-2:
         raw += [(-45.706, c1, z), (-45.706, c2, z)]
-    if idx >= 7 and abs(x2 - rx) < 1e-2 and abs(y2 - c2) > 1e-2:
+    if FF.p1_row(idx) == 1 and abs(x2 - rx) < 1e-2 and abs(y2 - c2) > 1e-2:
         raw += [(-45.706, c2, z), (-45.706, y2, z), (x2, y2, z)]
     else:
         raw += [(x2, c2, z), (x2, y2, z)]
@@ -498,7 +517,7 @@ def p1_k06_route(start_xyz, end_xyz, st_idx):
     idx = st_idx % len(P1_STATIONS)
     x1, y1, z = start_xyz[:3]
     x2, y2 = end_xyz[:2]
-    if idx < 7:
+    if FF.p1_row(idx) == 0:
         if y1 > 40.:
             raw = [(x1, y1, z), (x1, 45.291, z), (-10.067, 45.291, z), (-10.067, 13.795, z), (x2, 13.795, z), (x2, y2, z)]
         else:

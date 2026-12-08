@@ -41,7 +41,7 @@
     "odd_gt10_destination": "kho",
     "dock_active_count": 11,
     "dock_active_ids": [4, 5, 9, 10, 1, 2, 3, 6, 7, 8, 11],
-    "dock_worker_pool": 15,
+    "dock_worker_pool": 7,
     "dock_workers_per_truck": 2,
     "dock_carton_s_range": [5.0, 10.0],
     "dock_stage_pallet_s": 20.0,

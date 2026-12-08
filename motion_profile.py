@@ -58,6 +58,9 @@ def duration(distance,speed,acceleration,jerk):
 
 def bounds(points):
     """Conservative swept rectangle including forks and load for an AGV leg."""
+    if len(points)==1:   # one pose: its 4 corners written out (same expressions as the loop below)
+        x,y,_,yaw=points[0]
+        return bounds_cs(x,y,math.cos(yaw),math.sin(yaw))
     xs=[];ys=[]
     for base in points:
         x,y,_,yaw=base;c=math.cos(yaw);s=math.sin(yaw)
@@ -65,6 +68,12 @@ def bounds(points):
             for side in [-.85,.85]:
                 xs.append(x+forward*c-side*s);ys.append(y+forward*s+side*c)
     return min(xs),min(ys),max(xs),max(ys)
+
+def bounds_cs(x,y,c,s):
+    """bounds([(x, y, z, yaw)]) with c, s = cos(yaw), sin(yaw) already known."""
+    x0=x+-.95*c- -.85*s;x1=x+-.95*c-.85*s;x2=x+2.6*c- -.85*s;x3=x+2.6*c-.85*s
+    y0=y+-.95*s+ -.85*c;y1=y+-.95*s+.85*c;y2=y+2.6*s+ -.85*c;y3=y+2.6*s+.85*c
+    return min(x0,x1,x2,x3),min(y0,y1,y2,y3),max(x0,x1,x2,x3),max(y0,y1,y2,y3)
 
 def intersects(a,b,margin=.15):
     return not (a[2]+margin<=b[0] or b[2]+margin<=a[0] or a[3]+margin<=b[1] or b[3]+margin<=a[1])

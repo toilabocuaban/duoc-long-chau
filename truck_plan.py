@@ -55,13 +55,15 @@ def build_day_plan(c, day=0, first_truck_id=0):
         e = min(even_per_truck[k], n)
         pallets = []
         for p, size in enumerate(spread(cartons, n)):
+            if c.get('fixed_cartons_per_pallet'):
+                size=int(c['fixed_cartons_per_pallet'])
             if _pick(p, e, n):
                 pallets.append({'kind': 'even', 'odd_type': None, 'cartons': size})
             else:
                 pallets.append({'kind': 'odd', 'odd_type': odd_types[o] if o < n_odd else 'lt10', 'cartons': size})
                 o += 1
         plan.append({'truck_id': first_truck_id + k, 'day': day, 'arrival_s': day * day_s + k * interval,
-                     'cartons': cartons, 'pallets': pallets})
+                     'cartons': sum(p['cartons'] for p in pallets), 'pallets': pallets})
     return plan
 
 

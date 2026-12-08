@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import equipment_visuals as EQ
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -99,7 +100,13 @@ PALLET_MESH=None
 import truck_scene
 # Warehouse slab ends at CAD south facade. Recessed truck yard aligns trailer
 # deck with warehouse floor; no truck intersects the AGV lanes at y=-8.4/-6.4.
-v=[box('ground',1,22.89,-.12,114,66.22,.2,COLORS['floor']),
+site_east = LAYOUT.shuttle_lift[0] + 3 if LAYOUT.cad52 else 58
+cad521_outbound = os.environ.get('MO_PHONG_CAD521_OUTBOUND') == '1'
+if cad521_outbound:
+    from cad52_station_points import outbound_plan
+    site_east = max(dock['drop'][2] for dock in outbound_plan()['docks']) + 3.
+site_width = site_east + 56
+v=[box('ground',site_east-site_width/2,22.89,-.12,site_width,66.22,.2,COLORS['floor']),
    box('truck_yard',1,-22.11,-truck_scene.DECK-.10,114,23.78,.20,'.28 .30 .32 1'),
    box('dock_retaining_face',-26,-10.20,-.6,52,.08,1.10,'.52 .54 .56 1')]
 for x in range(-56,57,4): v.append(box(f'jointx{x}',x,22.89,-.015,.012,66.22,.004,'.38 .41 .42 1'))
@@ -107,7 +114,9 @@ for y in range(-8,57,4): v.append(box(f'jointy{y}',1,y,-.015,112,.012,.004,'.38 
 # Inbound AGV lanes on floor 1 (4-floor building) continuing into the 4-way store; pallet spots are drawn by the 4-floor scene.
 from agv_motion import LOAD_Y, RETURN_Y
 _HUMAN_FORKLIFT = C.get('forklift_type', 'human_driven') == 'human_driven'
-for y in (LOAD_Y, RETURN_Y): v.append(box(f'aisle{y}',-4,y,.004,92,.10,.008,'.86 .70 .19 1'))
+lane_east = max(42, max(p['drop'][0] for p in LAYOUT.data['ports']['in']) + 2)
+for y in (LOAD_Y, RETURN_Y):
+    v.append(box(f'aisle{y}', (lane_east-50)/2, y, .004, lane_east+50, .10, .008, '.86 .70 .19 1'))
 for x,y,_,_ in PARKS:
     for dx in [-.7,.7]: v.append(box(f'park{x}_{dx}',x+dx,y,.005,.06,1.9,.01,'.16 .42 .35 1'))
     for dy in [-.95,.95]: v.append(box(f'parkend{x}_{dy}',x,y+dy,.005,1.46,.06,.01,'.16 .42 .35 1'))
@@ -116,8 +125,10 @@ for x,y,_,_ in PARKS:
         v.append(box(f'park_chg_pad{x}',x,y,.008,.70,.70,.012,'.85 .62 .12 1'))
         v.append(box(f'park_chg_post{x}',x,y+1.15,.55,.28,.22,1.10,'.18 .22 .26 1'))
         v.append(box(f'park_chg_led{x}',x,y+1.03,.92,.14,.02,.08,'.10 .85 .35 1'))
-v.extend([box('back_wall',26,51,10,54,.18,20,'.64 .67 .69 1'),box('right_wall',53,25,10,.18,52,20,'.59 .63 .65 1')])
-for x in range(0,54,6): v.append(box(f'building_column{x}',x,50.8,10,.25,.3,20,'.35 .39 .42 1'))
+right_wall_x = site_east-.5 if cad521_outbound else (LAYOUT.shuttle_lift[0]+1.2 if LAYOUT.cad52 else 53)
+v.extend([box('back_wall',(right_wall_x - 1)/2,51,10,right_wall_x + 1,.18,20,'.64 .67 .69 1'),
+          box('right_wall',right_wall_x,25,10,.18,52,20,'.59 .63 .65 1')])
+for x in range(0,math.ceil(right_wall_x),6): v.append(box(f'building_column{x}',x,50.8,10,.25,.3,20,'.35 .39 .42 1'))
 model('site',(0,0,0),merge_boxes('site_mesh',v))
 truck_scene.add_scene(C,model)
 # 4-floor picking building west of the store (CAD, four_floor_scene.py); replaces the old placeholder zone.
@@ -196,10 +207,10 @@ if _spots:
                 box_i=1 if _p1_mpc==1 else (m%_p1_mpc)
                 model(f'p1_med_{f}_{st_idx}_{m}',loose_goods.u1_med_on_rack(r0_pose,box_i,tray_slot),_p1_med_mesh)
             t_pose=loose_goods.p1_trolley_pose(f,st_idx)
-            for c_slot in range(loose_goods.TROLLEY_CAPACITY):
+            for c_slot in range(loose_goods.TROLLEY_VISIBLE_SLOTS):
                 model(f'p1_carton_{f}_{st_idx}_{c_slot}',loose_goods.trolley_carton_pose(t_pose,c_slot),_carton)
 from cad_scene import build_cad_scene
-stock_count=build_cad_scene(C,box,strut,merge_boxes,model)
+stock_count = build_cad_scene(C,box,strut,merge_boxes,model)
 print(f'CAD slots per level: {len(LAYOUT.slots)}; illustrative stock: {stock_count}')
 for i,port in enumerate(LAYOUT.data['ports']['in']):
     x,y=port['lift'];bx,by=port['buffer'];cx,cy=port['infeed']
@@ -220,20 +231,20 @@ for i,port in enumerate(LAYOUT.data['ports']['out']):
         model(f'out_gate_{i}_{k}',(gx,gy,z),EQ.chain_conveyor(box,cylinder,port['gate_length'],1.35,'x'))
     for k,z in enumerate(C['storage_levels']):model(f'out_buffer_{i}_{k}',(bx,by,z),EQ.chain_conveyor(box,cylinder,1.6,1.35,'y',legs=False))
 
-# Dedicated Shuttle Transfer Lift (with X/Y rail locks) at north-east rail intersection (51.80108, 44.75)
-_sh_lx, _sh_ly = 51.80108, 44.75
+# Dedicated shuttle transfer lift at the north-east rail intersection.
+_sh_lx, _sh_ly = LAYOUT.shuttle_lift
 model('shuttle_lift_tower', (_sh_lx, _sh_ly, 0), lift_tower('sh4'))
 model('shuttle_lift_cabin', (_sh_lx, _sh_ly, C['storage_levels'][0]), shuttle_lift_cabin())
 model('shuttle_lift_cw', (_sh_lx + 1.45, _sh_ly + .75, 17.3), EQ.counterweight(box))
 # Outer-edge Lithium battery charging stations for Shuttles along east technical aisle (next to right_wall x=53)
 for k, z in enumerate(C['storage_levels']):
     chg_v = []
-    for bay_idx, cy_chg in enumerate((36.75, 28.75)):
+    for bay_idx, (cx_chg, cy_chg) in enumerate(LAYOUT.shuttle_charge_bays):
         chg_v.extend([
-            box(f'sh_chg_cab_{k}_{bay_idx}', 52.55, cy_chg, .55, .45, .70, 1.10, '.18 .22 .26 1'),
-            box(f'sh_chg_fin_{k}_{bay_idx}', 52.79, cy_chg, .65, .04, .56, .70, '.45 .48 .52 1'),
-            box(f'sh_chg_led_{k}_{bay_idx}', 52.31, cy_chg, .95, .03, .22, .10, '.10 .85 .35 1'),
-            box(f'sh_chg_pad_{k}_{bay_idx}', 51.80108, cy_chg, .02, .90, .80, .03, '.85 .62 .12 1'),
+            box(f'sh_chg_cab_{k}_{bay_idx}', cx_chg+.75, cy_chg, .55, .45, .70, 1.10, '.18 .22 .26 1'),
+            box(f'sh_chg_fin_{k}_{bay_idx}', cx_chg+.99, cy_chg, .65, .04, .56, .70, '.45 .48 .52 1'),
+            box(f'sh_chg_led_{k}_{bay_idx}', cx_chg+.51, cy_chg, .95, .03, .22, .10, '.10 .85 .35 1'),
+            box(f'sh_chg_pad_{k}_{bay_idx}', cx_chg, cy_chg, .02, .90, .80, .03, '.85 .62 .12 1'),
         ])
     model(f'shuttle_chargers_{k}', (0, 0, z), merge_boxes(f'sh_chg_{k}', chg_v))
 
@@ -285,7 +296,11 @@ for i in range(C['jobs']):
         continue
     pallet(f'pallet_{i}',(pickup_position(i)[0],-17,-5,pickup_position(i)[3]))
 from cad_navigation import initial_stock_cell
-for i in range(C.get('initial_outbound_pallets',0)):
+stock_count = int(os.environ.get('MO_PHONG_WORLD_STOCK_COUNT', C.get('initial_outbound_pallets',0)))
+stock_share = float(os.environ.get('MO_PHONG_WORLD_STOCK_SHARE', '1'))
+visible_stock = min(stock_count, max(1, round(stock_count*stock_share)))
+for k in range(visible_stock):
+    i = k*stock_count//visible_stock
     sid,level=initial_stock_cell(i)
     pallet(f'pallet_out_{i}',LAYOUT.slot_point(sid)+(C['storage_levels'][level],0))
 for i in range(max(0,int(C.get('continuous_extra_pallets',0)))):
@@ -301,8 +316,9 @@ header='''<?xml version="1.0"?><sdf version="1.9"><world name="warehouse">
 <gui fullscreen="false"><plugin filename="MinimalScene" name="3D View"><gz-gui><title>Warehouse V1</title><property type="bool" key="showTitleBar">false</property><property type="string" key="state">docked</property></gz-gui><engine>ogre</engine><scene>scene</scene><ambient_light>.5 .5 .5</ambient_light><background_color>.72 .76 .80</background_color><camera_pose>8 -50 45 0 .53 1.76</camera_pose><camera_clip><near>0.1</near><far>__FAR_CLIP__</far></camera_clip></plugin><plugin filename="GzSceneManager" name="Scene Manager"/><plugin filename="CameraTracking" name="Camera Tracking"/><plugin filename="InteractiveViewControl" name="View control"/><plugin filename="EntityContextMenuPlugin" name="Entity menu"/><plugin filename="WorldControl" name="World control"/><plugin filename="WorldStats" name="World stats"/><plugin filename="Screenshot" name="Screenshot"/></gui>
 '''
 header=header.replace('__FAR_CLIP__',str(CAMERA_FAR_CLIP))
-(ROOT/'warehouse.sdf').write_text(header+''.join(parts)+'</world></sdf>')
-print(f'Generated warehouse.sdf: {len(parts)} models')
+world_path = Path(__import__('os').environ.get('MO_PHONG_WORLD_OUTPUT') or ROOT/'warehouse.sdf')
+world_path.write_text(header+''.join(parts)+'</world></sdf>',encoding='utf-8')
+print(f'Generated {world_path.name}: {len(parts)} models')
 
 # A separate inspection scene uses exactly the same assemblies as the warehouse.
 # It provides an unobstructed close-up instead of enlarging real equipment sizes.
@@ -325,4 +341,4 @@ floor=box('floor',4,1,-.12,18,16,.2,'.40 .44 .46 1')
 for y in [-.49,.49]:floor+=box(f'sample_track{y}',3.7,y,.3+RAIL_TOP_OFFSET-RAIL_HEIGHT/2,2.5,.10,RAIL_HEIGHT,'.68 .075 .045 1')
 inspection.append('<model name="inspection_floor"><static>true</static><link name="body">'+floor+'</link></model>')
 detail_header=header.replace('world name="warehouse"','world name="equipment_detail"').replace('40 -45 35 0 .52 2.1','6 -6 3 0 .3 2.15').replace('Warehouse V1','Equipment Detail')
-(ROOT/'equipment-detail.sdf').write_text(detail_header+''.join(inspection)+'</world></sdf>')
+(ROOT/'equipment-detail.sdf').write_text(detail_header+''.join(inspection)+'</world></sdf>',encoding='utf-8')

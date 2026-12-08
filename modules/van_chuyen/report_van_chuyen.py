@@ -438,7 +438,7 @@ def _floors(ws, r):
 
 def _routes(ws, r):
     n = r['so_ngay']
-    s = Sheet(ws, [16, 10, 10, 12, 12, 12, 12, 12, 12, 12, 60])
+    s = Sheet(ws, [16, 10, 10, 12, 12, 12, 12, 12, 12, 12, 60, 12, 12])
     s.title('LỘ TUYẾN VÀ XE AGV', 'Một nhiệm vụ đổi gồm 2 chiều: mang đồ đầy đi + mang đồ trống về (ví dụ b + a).')
     s.section('1. THEO LỘ TUYẾN', 11)
     s.header(['Mã nhiệm vụ', 'Lộ tuyến', 'Khu', 'Chuyến', 'Chuyến/ca', 'Chu kỳ TB', 'P95', 'Lớn nhất', 'T1 / T2 / T3 / T4', '', 'Mô tả'])
@@ -448,10 +448,15 @@ def _routes(ws, r):
                 hms(st['max'] / 60), ' / '.join(str(v) for v in x['theo_tang'].values()), '', route_text(x['mo_ta'])], fmt={5: '#,##0'})
     s.gap()
     s.section('2. THEO XE', 11)
-    s.header(['Xe', 'Nhóm', 'Tầng', 'Chuyến', 'Quãng đường (m)', 'Làm việc %', 'Chờ đường %', 'Rảnh %', 'Sạc (giờ)', 'Pin cuối kỳ %'])
+    s.text('Hiệu suất AGV = Chạy + Chờ (đường / trong nhiệm vụ) + Chờ pick tại trạm. Rảnh thực = không có nhiệm vụ, đứng chơi (không tính sạc).')
+    s.header(['Xe', 'Nhóm', 'Tầng', 'Chuyến', 'Quãng đường (m)', 'Chạy %', 'Chờ đường / trong NV %', 'Chờ pick %', 'HIỆU SUẤT %',
+              'Sạc %', 'Rảnh thực %', 'Sạc (giờ)', 'Pin cuối kỳ %'])
     for a in r['agv']:
-        s.line([TK.doi_ma(a['id']), TK.nhom_agv(a['nhom']), a['tang'], a['chuyen'], a['quang_duong_m'], a['lam_viec'], a['cho'], a['ranh'], a['sac_gio'], a['pin_cuoi']],
-               fmt={5: '#,##0', 6: PCT, 7: PCT, 8: PCT, 9: '0.0', 10: '0'})
+        cho_pick = a.get('cho_pick', 0.0)
+        hs = a.get('hieu_suat', a['lam_viec'] + a['cho'] + cho_pick)
+        s.line([TK.doi_ma(a['id']), TK.nhom_agv(a['nhom']), a['tang'], a['chuyen'], a['quang_duong_m'], a['lam_viec'], a['cho'], cho_pick, hs,
+                a.get('sac', 0.0), a['ranh'], a['sac_gio'], a['pin_cuoi']],
+               fmt={5: '#,##0', 6: PCT, 7: PCT, 8: PCT, 9: PCT, 10: PCT, 11: PCT, 12: '0.0', 13: '0'})
 
 
 def _workers(ws, r):

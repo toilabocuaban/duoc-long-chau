@@ -552,7 +552,7 @@ class ReportExporterTests(unittest.TestCase):
             ws_wrk_text = "\n".join(str(c.value) for r in wb["Cong_Nhan_Unpack"].iter_rows(values_only=False) for c in r if c.value is not None)
             self.assertIn("Tỉ lệ chờ hàng/AGV (%)", ws_wrk_text)
             self.assertIn("Tỉ lệ nghỉ rảnh (%)", ws_wrk_text)
-            self.assertIn("20 thùng/Trolley", ws_wrk_text)
+            self.assertIn(f"{self.config['trolley_capacity']} thùng/Trolley", ws_wrk_text)
             self.assertIn("8 khay/Rack", ws_wrk_text)
             self.assertNotIn("5 thùng/Trolley", ws_wrk_text)
             for sname in ("Tong_Quan", "Kho_ASRS_Shuttle", "Khu_Unpack_AGV", "Khu_Vuc_Dock", "Cong_Nhan_Unpack"):

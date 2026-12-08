@@ -41,7 +41,7 @@ Bài kiểm thử `test_route_ends_at_the_branch_head_of_the_full_model` xác nh
 | `operator_count` | 2 | Công nhân bốc thùng (vị trí CAD) |
 | `loose_unpack_s_range` | 3–5 s | Chu kỳ bốc 1 thùng |
 | `worker_walk_speed_range_mps` | 0,6–0,8 | Vận tốc đi bộ |
-| `carton_conveyor_speed` | 2,0 m/s | Vận tốc băng thùng (xem mục 6) |
+| `carton_conveyor_speed` | 1,0 m/s | Vận tốc băng thùng thẳng và xoắn ốc (giải pháp: 0,5 – 1 m/s) |
 | `carton_belt_pitch_m` | 0,6 m | Khoảng cách tối thiểu giữa 2 thùng, dùng để tính năng lực băng |
 
 Đổi thông số khi chạy: `python3 run_sorting.py --set operator_count=1 --set odd_pallets_per_shift=200`.
@@ -72,7 +72,7 @@ Phần trừ hao tính theo chu trình **nhanh nhất**. Chu trình dài nhất 
 
 ## 6. Điểm cần biết trong code mô hình tổng (chưa sửa ở file gốc)
 
-- **Vận tốc băng thùng:** `follow_path` gọi `engine.move(kind='conveyor')`, nên vận tốc bị giới hạn theo `conveyor_speed` của băng pallet (0,6 m/s) và tính trên khoảng cách thẳng giữa 2 đầu tuyến. Vì vậy vận tốc hiệu dụng ≈ 1,76 m/s, không phải 2,0. Báo cáo ghi cả hai giá trị.
+- **Vận tốc băng thùng:** `follow_path` gọi `engine.move(kind='carton')`: băng thùng chạy theo `carton_conveyor_speed`, không bị giới hạn theo `conveyor_speed` của băng pallet (trước đây bị giới hạn). Báo cáo ghi cả giá trị cấu hình và hiệu dụng.
 - **Không chặn khoảng cách thùng:** khoảng 8,5% cặp thùng cách nhau < 0,6 m tại điểm nhập băng nghiêng, do hai công nhân đặt thùng gần cùng lúc.
 - **"Hỗ trợ chéo" của OP-T1-01 gần 100%:** pallet luôn vào vị trí ưu tiên đầu tiên, là vị trí chính của OP-T1-02. Thường chỉ có 1 pallet trên vị trí, nên OP-T1-01 luôn bốc ở pallet "không phải của mình". Chu kỳ của hai người gần như nhau.
 

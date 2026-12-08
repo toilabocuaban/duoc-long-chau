@@ -1,7 +1,7 @@
 {
     "_ghi_chu": {
         "muc_dich": "Chạy mô phỏng tổng (ghép 4 module) bằng mô hình toàn nhà máy controller.py. Thông số nghiệp vụ KHÔNG đặt ở đây: lấy từ docking_config.json, kho_config.json, sorting_config.json, van_chuyen_config.json để 1 nguồn dữ liệu duy nhất. Quy tắc: QUY_TAC_TONG_HOP.md.",
-        "days": "Số ngày mô phỏng (mỗi ngày 1 ca, thời lượng ca lấy từ docking_config.json).",
+        "days": "Số ngày mô phỏng (mỗi ngày 1 ca, thời lượng ca lấy từ docking_config.json). Mặc định 3 (người dùng chọn 08/12/2026 để báo cáo ra nhanh; trước đây 10). Chạy số ca khác: python3 run_tong_hop.py --days N.",
         "step_dt": "Bước tính khi chạy nhanh (giây). >= 0.25 để chu kỳ công nhân (hai khu bóc thùng, khu picking + đóng gói, bốc hàng lẻ) tính theo thời gian (như Module 3, 4).",
         "seed": "Hạt ngẫu nhiên cho thời gian thao tác và vận tốc đi bộ.",
         "dat_nguong_dap_ung": "Một khâu ĐẠT khi tồn cuối ca không tăng dần VÀ đầu ra >= tỉ lệ này x kế hoạch (phần còn lại là hàng dở dang cuối kỳ).",
@@ -10,18 +10,37 @@
         "view_speed_multiplier": "Xem 3D: tốc độ tua (1 = thời gian thực). x10 thì 1 ca 8 giờ mất khoảng 48 phút.",
         "view_floor": "Xem 3D: 0 = dựng cả 4 tầng khu 4 tầng (mọi trạm, công nhân, AGV, rack, xe đẩy, kệ Kho 04 của 4 tầng). 1..4 = chỉ dựng đủ tầng đó, các tầng khác chỉ còn vỏ nhà, băng tải, xoắn ốc, cổng xuất. Mô phỏng luôn chạy đủ 4 tầng.",
         "view_ty_le_hang_moi_tang": "Xem 3D, view_floor = 0: tỉ lệ model thùng / hộp thuốc được vẽ trong mỗi nhóm (1 rack của khu bóc thùng sau sorting / sau xuất kho / picking, 1 xe đẩy picking, bể thùng khu bóc thùng sau xuất kho của 1 tầng). Gazebo tốn khoảng 6,5 MB RAM cho mỗi model. 0.08 (cùng view_ty_le_thung_dock_sorting = 0.3) -> khoảng 2.270 model, 14 GB: máy 32 GB vẫn còn RAM cho Windows. 0.15 và 1 -> khoảng 3.000 model, 20 GB: máy 32 GB bị đứng. 1 -> 6.157 model, trên 40 GB. Thùng / hộp không được vẽ vẫn được mô phỏng và tính vào báo cáo.",
-        "view_ty_le_thung_dock_sorting": "Xem 3D: tỉ lệ model thùng được vẽ ở dock (374 thùng trên xe / pallet lẻ của 11 cửa) và băng tải sorting (480 thùng lẻ). 0.3 -> khoảng 260 model thay vì 854. 1 = vẽ hết. Thùng không được vẽ vẫn được mô phỏng.",
+        "view_ty_le_thung_dock_sorting": "Xem 3D: tỷ lệ model thùng trên xe và ở dock nhận hàng. Box từ sàn unpack pallet lên băng tải sorting luôn hiển thị.",
+        "view_picking": "Cấu hình trình diễn picking riêng cho File 31. File 29 dùng cấu hình Module 4; trolley thành phẩm vẫn cần đủ 64 thùng tại cùng bàn.",
+        "view_bien_ten_khu": "Xem 3D: true = treo biển tên từng khu (sorting, unpack box sau sorting, picking, unpack box sau xuất kho, vị trí unpack pallet ở mỗi tầng; docking, kho tự động, buffer nhập kho, thang nâng xuất ở ngoài). Cả bộ biển là 1 model, gần như không tốn thêm RAM. false = không treo.",
+        "view_logo": "Xem 3D: true = biển logo ETEK (logo_etek.py, ảnh logo_etek.png) ở phía Bắc khu picking. false = không có.",
+        "view_bang_thong_so": "Xem 3D: true = bảng lưu lượng từng khu (bang_nang_suat.py, như File 32): dock, cổng nhập / xuất kho, sorting, unpack sau sorting, unpack sau xuất kho, picking của mỗi tầng; số đã làm trong ca / kế hoạch và trung bình mỗi giờ, không có vận tốc. Mỗi chữ số chạy là 1 model (khoảng 6,5 MB RAM). false = không có bảng.",
         "view_gop_cong_nhan": "Xem 3D: true = mỗi công nhân là 1 model (thân, tay, 2 chân gộp lại; đi lại, mang hàng như cũ nhưng không cúi người, không vung tay chân). 144 công nhân: 144 model thay vì 576, bớt khoảng 2,7 GB RAM. false = 4 model cử động riêng."
     },
-    "days": 10,
+    "days": 3,
     "step_dt": 0.25,
     "seed": 20261128,
     "dat_nguong_dap_ung": 0.98,
-    "suc_chua_kho_pallet": 10000,
+    "suc_chua_kho_pallet": 10368,
+    "partial_pallet_return_gate": "same_floor_shared_gate",
+    "unpack_forklifts_per_floor": 1,
+    "unpack_chargers_per_floor": 1,
+    "fefo_window_days": null,
+    "unpack_forklift_speed_mps": 0.8,
+    "unpack_forklift_duty_hours": 8,
+    "unpack_forklift_charge_hours": 3,
     "view_days": 1,
-    "view_speed_multiplier": 30,
+    "view_speed_multiplier": 10,
+    "view_picking": {
+        "p1_agvs_per_floor": 10,
+        "p1_rack_visits_per_floor_per_shift": 500,
+        "p1_racks_called_ahead": 1
+    },
     "view_floor": 0,
     "view_ty_le_hang_moi_tang": 0.08,
     "view_ty_le_thung_dock_sorting": 0.3,
-    "view_gop_cong_nhan": true
+    "view_gop_cong_nhan": true,
+    "view_bien_ten_khu": true,
+    "view_logo": true,
+    "view_bang_thong_so": true
 }

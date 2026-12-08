@@ -23,3 +23,8 @@ modules/*/*.sdf
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+.cache/
+# Agent scratch folders and recorded videos (generated, large)
+.claude_tmp/
+.codex-work/
+modules/tong_hop/*.mp4
