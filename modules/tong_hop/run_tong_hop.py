@@ -116,6 +116,8 @@ def load_controller(c, mods, days, step_dt, seed, out=OUT, view_speed=None):
         else:
             view_common.install_flush_filter(K)
         K.EXTEND_PALLET_POOL = True   # extra pallet models are unseen names: the filter drops their poses
+        import view_pallet           # ...unless view_pallet lends them a display model while out of the rack
+        view_pallet.install(K)
     # Constants controller.py derives from config.json at import time.
     K.apply_gt10_destination()
     K.OUTBOUND_TARGET = int(c['warehouse_outbound_target'])
@@ -405,15 +407,20 @@ def main():
     loop = asyncio.new_event_loop()
     loop.set_exception_handler(lambda _l, _c: None)
     main = K.main
-    if args.view:   # flow boards per area of the 3D scene: roll their number drums (bang_nang_suat.py)
+    if args.view:   # flows per area: web dashboard outside Gazebo (bang_dieu_khien.py) and/or boards in the scene
         async def main():
-            import bang_nang_suat
-            task = bang_nang_suat.install(K)
+            tasks = []
+            if cfg.get('view_bang_dieu_khien', True):
+                import bang_dieu_khien
+                tasks.append(bang_dieu_khien.install(K, int(cfg.get('view_bang_dieu_khien_cong', 8765)))[0])
+            import bang_nang_suat      # number drums of the boards in the scene, when the scene has them
+            tasks.append(bang_nang_suat.install(K))
             try:
                 await K.main()
             finally:
-                if task:
-                    task.cancel()
+                for task in tasks:
+                    if task:
+                        task.cancel()
     try:
         loop.run_until_complete(main())
     except KeyboardInterrupt:

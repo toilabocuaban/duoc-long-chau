@@ -258,7 +258,25 @@ def build(floor=0, share=0.15, pool_share=1.0, merge=False, signs=True, boards=T
     kept.extend(finished_outbound_models(FF, LG))
     from manual_sorting import models as manual_sorting_models
     kept.extend(manual_sorting_models(FF, (floor,) if floor else (2, 3)))
+    kept.extend(display_pallets(kept))
     return VC.write_world(SDF_PATH, title, CAMERA, kept), total
+
+
+def display_pallets(kept):
+    """Spare pallet models pallet_hien_<k>, hidden under the ground, with the look of the stock pallets. The scene draws
+    only a share of the stock (MO_PHONG_WORLD_STOCK_SHARE) and none of the pallets made during the run (pallet_x_*):
+    while such a pallet is out of its rack cell, view_pallet.py shows it with one of these models."""
+    n = int(json.loads((HERE / 'tong_hop_config.json').read_text(encoding='utf-8')).get("view_so_pallet_hien_thi", 60))
+    template = next((x for x in kept if x.startswith('<model name="pallet_out_')), None)
+    if template is None or n <= 0:
+        return []
+    name = re.match(r'<model name="([^"]+)"', template).group(1)
+    out = []
+    for k in range(n):
+        x = template.replace(f'<model name="{name}"', f'<model name="pallet_hien_{k}"', 1)
+        out.append(re.sub(r'<pose>[^<]*</pose>', '<pose>0 0 -60 0 0 0</pose>', x, count=1))
+    print(f'pallet hiển thị (xuất / nhập trong ca): {n} model', flush=True)
+    return out
 
 
 if __name__ == '__main__':

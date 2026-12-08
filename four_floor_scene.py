@@ -486,10 +486,14 @@ U2_RESERVED_CELL_XY = {(round(c['x'], 3), round(c['y'], 3)) for cells in U2_STAT
 def agv_homes(default, n_stations, key):
     """Home stations of the AGVs of an area: the CAD homes for up to their number, else spread evenly over the
     stations (1 AGV per station at most: an AGV parks under the station rack)."""
-    n = max(1, min(int(C.get(key) or len(default)), n_stations))
+    n = max(1, int(C.get(key) or len(default)))
     if n <= len(default):
         return default[:n]
-    return tuple(int((i + .5) * n_stations / n) for i in range(n))
+    if n <= n_stations:
+        return tuple(int((i + .5) * n_stations / n) for i in range(n))
+    # more AGVs than stations (File 31: 45 picking AGVs for 10 desks, as File 32): one at every station, the others
+    # spread evenly over the stations (several AGVs share the home of a station)
+    return tuple(range(n_stations)) + tuple(int((i + .5) * n_stations / (n - n_stations)) for i in range(n - n_stations))
 
 
 U1_AGV_HOME_BRANCHES = agv_homes((1, 4), len(U1_BRANCHES), 'u1_agvs_per_floor')
@@ -607,8 +611,10 @@ _UNRESERVED_K04_CELLS = sorted(
     key=lambda c: (round(c['y'], 3), round(c['x'], 3)),
 )
 K04_STOCK_CELLS = [c for idx, c in enumerate(_UNRESERVED_K04_CELLS) if idx % 3 != 2]
-_K04_MOVABLE_STEP = max(1, len(K04_STOCK_CELLS) // 14)
-K04_MOVABLE_STOCK_CELLS = [K04_STOCK_CELLS[i * _K04_MOVABLE_STEP] for i in range(14)]
+# k04_movable_racks (bo_tri, File 31 view_picking): more racks out at the desks at once (racks called ahead)
+_K04_MOVABLE_N = max(1, min(len(K04_STOCK_CELLS), int(C.get('k04_movable_racks') or 14)))
+_K04_MOVABLE_STEP = max(1, len(K04_STOCK_CELLS) // _K04_MOVABLE_N)
+K04_MOVABLE_STOCK_CELLS = [K04_STOCK_CELLS[i * _K04_MOVABLE_STEP] for i in range(_K04_MOVABLE_N)]
 _K04_MOVABLE_XY = {(round(c['x'], 3), round(c['y'], 3)) for c in K04_MOVABLE_STOCK_CELLS}
 K04_STATIC_STOCK_CELLS = [c for c in K04_STOCK_CELLS if (round(c['x'], 3), round(c['y'], 3)) not in _K04_MOVABLE_XY]
 

@@ -34,6 +34,20 @@ WORKER_SPEED = .8            # m/s, pushing a loaded trolley
 DEFAULT_CAPACITY = 64
 
 
+# Waiting places of the AGVs beside each lift on the ground floor, off the lanes and clear of the static models
+# (searched on the occupancy grid of tong_hop.sdf, floor 1, 09/12/2026). Index: lift -> places for AGV 1, 2, ...
+WAIT_SPOTS = (((-26.16, 1.87), (-22.91, 3.12)), ((-21.59, -.13), (-21.59, 1.87)),
+              ((.33, 4.33), (-1.42, 8.58)), ((.3, -1.26), (3.55, 1.99)))
+
+
+def agvs_per_lift():
+    """AGVs sharing each transfer lift (tong_hop_config.json view_agv_thanh_pham_moi_thang, 1..2; default 2)."""
+    import json
+    from pathlib import Path
+    cfg = json.loads((Path(__file__).resolve().parent / 'tong_hop_config.json').read_text(encoding='utf-8'))
+    return max(1, min(len(WAIT_SPOTS[0]), int(cfg.get('view_agv_thanh_pham_moi_thang', 2))))
+
+
 def drop_xy(dock):
     x0, y0, x1, y1 = dock['drop']
     return ((x0+x1)/2, (y0+y1)/2)
@@ -126,9 +140,11 @@ def models(scene, lg):
                   scene.box(f'guide{side}', -.9, side, height/2, .12, .12, height, '.12 .55 .68 1')
                   for side in (-1, 1)]
         result.append(scene.model(f'finished_lift_guides_{index}', (x, y, 0, 0), guides))
-        result.append(scene.model(f'finished_agv_{index}', HIDDEN, agv_mesh))
-        result.append(scene.model(f'finished_trolley_{index}', HIDDEN, cart_mesh))
-        result.append(scene.model(f'finished_load_{index}', HIDDEN, [goods]))
+        for j in range(agvs_per_lift()):       # AGV n = index + j * lifts uses lift `index`
+            n = index + j * len(LIFTS)
+            result.append(scene.model(f'finished_agv_{n}', HIDDEN, agv_mesh))
+            result.append(scene.model(f'finished_trolley_{n}', HIDDEN, cart_mesh))
+            result.append(scene.model(f'finished_load_{n}', HIDDEN, [goods]))
         for name in lg.operator_pose(99100+index, 0, 0, 0):
             result.append(scene.model(name, HIDDEN, worker_mesh[name.rsplit('_', 1)[1]]))
 
@@ -168,6 +184,9 @@ class FinishedOutbound:
         self.workers = asyncio.Queue()
         for index in range(len(LIFTS)):
             self.workers.put_nowait(99100 + index)
+        self.per_lift = agvs_per_lift()
+        self.lift_locks = [asyncio.Lock() for _ in LIFTS]       # one AGV in a lift cabin at a time
+        self.cabin_z = [None for _ in LIFTS]                   # level of each cabin (None: not placed yet)
         self.net = AN.Network(ground_segments())
         self.ground = AN.Traffic(self.net)
         self.stats = {'full_trolleys': 0, 'staged': 0, 'truck_pickups': 0, 'trolleys_to_trucks': 0,
@@ -220,7 +239,7 @@ class FinishedOutbound:
             self.ground.release_timed(owner)
 
     def start(self):
-        return [asyncio.create_task(self.serve(i, xy)) for i, xy in enumerate(LIFTS)]
+        return [asyncio.create_task(self.serve(n)) for n in range(len(LIFTS) * self.per_lift)]
 
     # ------------------------------------------------------------------ docks
     def _pick_dock(self, lift_xy):
@@ -276,42 +295,78 @@ class FinishedOutbound:
         return dock, slot
 
     # ------------------------------------------------------------------ one AGV + lift
-    async def serve(self, index, lift_xy):
+    async def serve(self, n):
+        """AGV n of lift n % lifts. Idle AGVs wait beside their lift on the ground floor (WAIT_SPOTS); the cabin is
+        shared: an AGV holds the lift while it calls the cabin, rides and drives out of it."""
         k = self.k
         LG = k.LG
         ground = LG.LEVELS[0]
+        index, j = n % len(LIFTS), n // len(LIFTS)
+        lift_xy = LIFTS[index]
+        wait_xy = WAIT_SPOTS[index][j]
         lift = f'finished_lift_{index}'
-        agv = f'finished_agv_{index}'
-        trolley = f'finished_trolley_{index}'
-        cargo = f'finished_load_{index}'
+        agv = f'finished_agv_{n}'
+        trolley = f'finished_trolley_{n}'
+        cargo = f'finished_load_{n}'
+        lock = self.lift_locks[index]
         speed = float(k.C.get('p1_agv_speed') or 1.)
-        cabin = [ground]
         yaw0 = -NORTH if index < 2 else 0.
-        # The AGV waits in its lift cabin under an empty finished trolley.
-        k.send({lift: (*lift_xy, ground, 0.), agv: (*lift_xy, ground, yaw0), trolley: (*lift_xy, ground, yaw0)})
+        if self.cabin_z[index] is None:
+            self.cabin_z[index] = ground
+            k.send({lift: (*lift_xy, ground, 0.)})
+        # The AGV waits beside its lift under an empty finished trolley.
+        k.send({agv: (*wait_xy, ground, yaw0), trolley: (*wait_xy, ground, yaw0)})
 
         def full(pose):
             return {cargo: pose}
 
+        async def call(z):
+            """Bring the empty cabin to level z (the caller holds the lift)."""
+            if abs(self.cabin_z[index] - z) > 1e-6:
+                await k.engine.move({lift: (*lift_xy, z, 0.)}, duration=abs(z - self.cabin_z[index])/LIFT_SPEED + 2.,
+                                    exact=True)
+                self.cabin_z[index] = z
+
         async def ride(z, loaded):
-            if abs(cabin[0] - z) < 1e-6:
+            if abs(self.cabin_z[index] - z) < 1e-6:
                 return
             yaw = k.poses[agv][3]
             states = {lift: (*lift_xy, z, 0.), agv: (*lift_xy, z, yaw), trolley: (*lift_xy, z, yaw)}
             if loaded:
                 states[cargo] = (*lift_xy, z, yaw)
-            await k.engine.move(states, duration=abs(z - cabin[0])/LIFT_SPEED + 2., exact=True)
-            cabin[0] = z
+            await k.engine.move(states, duration=abs(z - self.cabin_z[index])/LIFT_SPEED + 2., exact=True)
+            self.cabin_z[index] = z
+
+        async def slide(xy, loaded=False):
+            """Short scripted move on the ground floor between the waiting place and the cabin."""
+            p = k.poses[agv]
+            d = math.dist(p[:2], xy)
+            if d < 1e-3:
+                return
+            states = {agv: (*xy, ground, p[3]), trolley: (*xy, ground, p[3])}
+            if loaded:
+                states[cargo] = (*xy, ground, p[3])
+            await k.engine.move(states, duration=d / .8 + 1., exact=True)
+
+        async def leave_cabin(trip):
+            """Drive out of the cabin; the lift is handed over once the AGV is clear of it."""
+            task = asyncio.ensure_future(trip)
+            await k.engine.until(k.scheduler.time + 4.)
+            lock.release()
+            await task
 
         while not k.STOP_REQUESTED:
             floor, station = await self.jobs.get()
             z = LG.LEVELS[floor-1]
             sx, sy, syaw = LG.FF.p1_finished_trolley_xy_yaw(station)
-            k.loose_event('FINISHED_AGV_DISPATCHED', floor=floor, p1_station=station, lift=index+1)
-            # 1. Up to the floor of the desk, then along that floor's AGV network (time-window reservations
-            #    shared with the floor's U1 / U2 / P1 AGVs) to the finished trolley of the desk.
+            k.loose_event('FINISHED_AGV_DISPATCHED', floor=floor, p1_station=station, lift=index+1, agv=n)
+            # 1. Into the cabin at the ground floor, up to the floor of the desk, then along that floor's AGV network
+            #    (time-window reservations shared with the floor's U1 / U2 / P1 AGVs) to the finished trolley of the desk.
+            await lock.acquire()
+            await call(ground)
+            await slide(lift_xy)
             await ride(z, False)
-            await k.agv_trip(floor, agv, (sx, sy), None, speed, k.Load(trolley, syaw), record=False)
+            await leave_cabin(k.agv_trip(floor, agv, (sx, sy), None, speed, k.Load(trolley, syaw), record=False))
             # 2. Leave the empty trolley as the desk's next one and take the full trolley.
             k.send({trolley: HIDDEN})
             await k.engine.until(k.scheduler.time + 2*k.LOAD_LIFT_S)
@@ -320,23 +375,29 @@ class FinishedOutbound:
             on_trolley = {c: HIDDEN for c in k._p1_carton_models(floor, station)
                           if c in k.poses and math.dist(k.poses[c][:2], (sx, sy)) < .9 and abs(k.poses[c][2] - z) < 2.5}
             k.send({trolley: (sx, sy, z, syaw), cargo: (sx, sy, z, syaw), **on_trolley})
-            k.loose_event('FINISHED_TROLLEY_PICKED_UP', floor=floor, p1_station=station, lift=index+1)
+            k.loose_event('FINISHED_TROLLEY_PICKED_UP', floor=floor, p1_station=station, lift=index+1, agv=n)
+            # 3. Back to the lift (the cabin comes to this floor meanwhile), down to the ground floor, claim a dock and
+            #    drive to its AGV drop point.
+            await lock.acquire()
+            cabin = asyncio.ensure_future(call(z))
             await k.agv_trip(floor, agv, lift_xy, None, speed, k.Load(trolley, None, full), record=False)
-            # 3. Down to the ground floor, claim a dock and drive to its AGV drop point.
+            await cabin
             await ride(ground, True)
             dock, slot = await self.claim_dock(lift_xy, floor, station, index+1)
             did = dock['id']
             drop = drop_xy(dock)
-            await k.agv_trip(1, agv, drop, None, speed, k.Load(trolley, NORTH, full),
-                             traffic=self.ground, record=False)
+            await leave_cabin(k.agv_trip(1, agv, drop, None, speed, k.Load(trolley, NORTH, full),
+                                         traffic=self.ground, record=False))
             push_trolley, push_load = f'finished_push_trolley_{did}', f'finished_push_load_{did}'
             at_drop = (*drop, ground, NORTH)
             k.send({trolley: HIDDEN, cargo: HIDDEN, push_trolley: at_drop, push_load: at_drop})
-            k.loose_event('FINISHED_AGV_DROPPED', floor=floor, p1_station=station, dock=did, slot=slot, lift=index+1)
+            k.loose_event('FINISHED_AGV_DROPPED', floor=floor, p1_station=station, dock=did, slot=slot, lift=index+1, agv=n)
             k.background_tasks.append(asyncio.create_task(self.park(agv, dock, slot, floor, station, index+1)))
-            # 4. Back out of the drop point and return to the lift, where an empty trolley is waiting.
+            # 4. Back out of the drop point and return to the lift, then to the waiting place, where an empty
+            #    trolley is waiting.
             await k.agv_trip(1, agv, lift_xy, None, speed, None, traffic=self.ground, record=False)
-            k.send({trolley: (*lift_xy, ground, k.poses[agv][3])})
+            await slide(wait_xy)
+            k.send({trolley: (*wait_xy, ground, k.poses[agv][3])})
 
     async def park(self, agv, dock, slot, floor, station, lift):
         """A worker takes the trolley from the AGV drop point once the AGV has backed out and parks it in the block."""

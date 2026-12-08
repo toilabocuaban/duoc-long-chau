@@ -29,6 +29,22 @@ python3 ../../wait_gui.py > /dev/null
 bash ../wait_scene_loaded.sh 2000000 1200
 python3 -u run_tong_hop.py --view &
 ctl_pid=$!
+# Flow dashboard outside Gazebo (bang_dieu_khien.py): open it in the Windows browser once it answers.
+(
+    port="$(python3 -c "import json;c=json.load(open('tong_hop_config.json',encoding='utf-8'));print(c.get('view_bang_dieu_khien_cong',8765) if c.get('view_bang_dieu_khien',True) else '')")"
+    [[ -z "$port" ]] && exit 0
+    for i in $(seq 1 600); do
+        kill -0 "$ctl_pid" 2>/dev/null || exit 0
+        for p in $(seq "$port" $((port + 9))); do
+            if python3 -c "import urllib.request,sys;urllib.request.urlopen('http://localhost:$p/du_lieu',timeout=1)" 2>/dev/null; then
+                echo "Bảng điều khiển lưu lượng: http://localhost:$p"
+                powershell.exe -NoProfile -Command "Start-Process 'http://localhost:$p'" > /dev/null 2>&1 || true
+                exit 0
+            fi
+        done
+        sleep 1
+    done
+) &
 # Closing the Gazebo window ends the run; the report of the simulated part is still written.
 while kill -0 "$sim_pid" 2>/dev/null && kill -0 "$ctl_pid" 2>/dev/null; do sleep 1; done
 if ! kill -0 "$sim_pid" 2>/dev/null && kill -0 "$ctl_pid" 2>/dev/null; then

@@ -8,7 +8,8 @@ MO_PHONG_BO_TRI, which also reaches the 3D scene build of a subprocess.
 Upper limits come from the drawing (four_floor_layout.json, config.json):
   AGV khu bóc thùng sau sorting  1..6 / tầng (1 per branch station)   default 2
   AGV khu bóc thùng sau xuất kho  1..6 / tầng (1 per station)          default 2
-  AGV khu picking + đóng gói      1..14 / tầng (1 per station)         default 6
+  AGV khu picking + đóng gói      1..60 / tầng (trên số trạm: nhiều AGV chung chỗ đỗ một trạm, như File 32)   default 6
+  rack Kho 04 có model động       1..96 / tầng (k04_movable_racks)     default 14
   công nhân kéo pallet + hạ thùng 2..8 / tầng (1..4 per unpack zone)   default 4
   vị trí bóc pallet               2..6 / tầng                          default 6
   vị trí cấp băng sorting         1..8                                 default 8
@@ -22,8 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ENV = 'MO_PHONG_BO_TRI'
 VAN_CHUYEN_KEYS = ('u1_agvs_per_floor', 'u2_agvs_per_floor', 'p1_agvs_per_floor', 'z05_workers_per_floor', 'z05_spots_per_floor',
-                   'p1_stations_per_floor')
-LIMITS = {'u1_agvs_per_floor': (1, 6), 'u2_agvs_per_floor': (1, 6), 'p1_agvs_per_floor': (1, 14),
+                   'p1_stations_per_floor', 'k04_movable_racks')
+LIMITS = {'u1_agvs_per_floor': (1, 6), 'u2_agvs_per_floor': (1, 6), 'p1_agvs_per_floor': (1, 60), 'k04_movable_racks': (1, 96),
           'z05_workers_per_floor': (2, 8), 'z05_spots_per_floor': (2, 6), 'p1_stations_per_floor': (1, 30), 'spot_count': (1, 8), 'operator_count': (1, 2)}
 
 

@@ -11,10 +11,14 @@
         "view_floor": "Xem 3D: 0 = dựng cả 4 tầng khu 4 tầng (mọi trạm, công nhân, AGV, rack, xe đẩy, kệ Kho 04 của 4 tầng). 1..4 = chỉ dựng đủ tầng đó, các tầng khác chỉ còn vỏ nhà, băng tải, xoắn ốc, cổng xuất. Mô phỏng luôn chạy đủ 4 tầng.",
         "view_ty_le_hang_moi_tang": "Xem 3D, view_floor = 0: tỉ lệ model thùng / hộp thuốc được vẽ trong mỗi nhóm (1 rack của khu bóc thùng sau sorting / sau xuất kho / picking, 1 xe đẩy picking, bể thùng khu bóc thùng sau xuất kho của 1 tầng). Gazebo tốn khoảng 6,5 MB RAM cho mỗi model. 0.08 (cùng view_ty_le_thung_dock_sorting = 0.3) -> khoảng 2.270 model, 14 GB: máy 32 GB vẫn còn RAM cho Windows. 0.15 và 1 -> khoảng 3.000 model, 20 GB: máy 32 GB bị đứng. 1 -> 6.157 model, trên 40 GB. Thùng / hộp không được vẽ vẫn được mô phỏng và tính vào báo cáo.",
         "view_ty_le_thung_dock_sorting": "Xem 3D: tỷ lệ model thùng trên xe và ở dock nhận hàng. Box từ sàn unpack pallet lên băng tải sorting luôn hiển thị.",
-        "view_picking": "Cấu hình trình diễn picking riêng cho File 31. File 29 dùng cấu hình Module 4; trolley thành phẩm vẫn cần đủ 64 thùng tại cùng bàn.",
+        "view_picking": "Cấu hình riêng của File 31 (09/12/2026 theo người dùng): 45 AGV picking, 5 AGV unpack sau sorting, 5 AGV unpack sau xuất kho mỗi tầng; 3.000 lượt rack/tầng/ca như Module 4, mỗi trạm gọi trước 2 rack (AGV nối đuôi vào trạm); 36 rack Kho 04 có model động/tầng. Trước đây: 10 AGV, 500 lượt, gọi trước 1 rack. File 29 dùng cấu hình Module 4; trolley thành phẩm vẫn cần đủ 64 thùng tại cùng bàn.",
         "view_bien_ten_khu": "Xem 3D: true = treo biển tên từng khu (sorting, unpack box sau sorting, picking, unpack box sau xuất kho, vị trí unpack pallet ở mỗi tầng; docking, kho tự động, buffer nhập kho, thang nâng xuất ở ngoài). Cả bộ biển là 1 model, gần như không tốn thêm RAM. false = không treo.",
         "view_logo": "Xem 3D: true = biển logo ETEK (logo_etek.py, ảnh logo_etek.png) ở phía Bắc khu picking. false = không có.",
         "view_bang_thong_so": "Xem 3D: true = bảng lưu lượng từng khu (bang_nang_suat.py, như File 32): dock, cổng nhập / xuất kho, sorting, unpack sau sorting, unpack sau xuất kho, picking của mỗi tầng; số đã làm trong ca / kế hoạch và trung bình mỗi giờ, không có vận tốc. Mỗi chữ số chạy là 1 model (khoảng 6,5 MB RAM). false = không có bảng.",
+        "view_bang_dieu_khien": "Xem 3D (File 31): true = trang web lưu lượng các khu ngoài Gazebo (bang_dieu_khien.py, http://localhost:8765, run-tong_hop.sh tự mở trình duyệt). Từ 09/12/2026 thay cho bảng trong cảnh (view_bang_thong_so = false).",
+        "view_bang_dieu_khien_cong": "Cổng web của bảng điều khiển (bận thì dùng cổng kế tiếp).",
+        "view_so_pallet_hien_thi": "Xem 3D: số model pallet dự phòng (pallet_hien_*) để hiện pallet xuất / nhập không có model riêng khi rời kệ (view_pallet.py). Mỗi model khoảng 6,5 MB RAM.",
+        "view_agv_thanh_pham_moi_thang": "Xem 3D: số AGV chở trolley thành phẩm dùng chung mỗi thang (1..2). 2 xe/thang: trolley đầy được chở đi ngay, các trạm xuất đều liên tục (finished_outbound.py; xe rảnh chờ cạnh thang ở tầng 1).",
         "view_gop_cong_nhan": "Xem 3D: true = mỗi công nhân là 1 model (thân, tay, 2 chân gộp lại; đi lại, mang hàng như cũ nhưng không cúi người, không vung tay chân). 144 công nhân: 144 model thay vì 576, bớt khoảng 2,7 GB RAM. false = 4 model cử động riêng."
     },
     "days": 3,
@@ -31,16 +35,16 @@
     "unpack_forklift_charge_hours": 3,
     "view_days": 1,
     "view_speed_multiplier": 10,
-    "view_picking": {
-        "p1_agvs_per_floor": 10,
-        "p1_rack_visits_per_floor_per_shift": 500,
-        "p1_racks_called_ahead": 1
-    },
+    "view_picking": {"p1_agvs_per_floor": 45, "p1_rack_visits_per_floor_per_shift": 3000, "p1_racks_called_ahead": 2, "u1_agvs_per_floor": 5, "u2_agvs_per_floor": 5, "k04_movable_racks": 36},
     "view_floor": 0,
     "view_ty_le_hang_moi_tang": 0.08,
     "view_ty_le_thung_dock_sorting": 0.3,
     "view_gop_cong_nhan": true,
     "view_bien_ten_khu": true,
     "view_logo": true,
-    "view_bang_thong_so": true
+    "view_bang_thong_so": false,
+    "view_bang_dieu_khien": true,
+    "view_bang_dieu_khien_cong": 8765,
+    "view_so_pallet_hien_thi": 60,
+    "view_agv_thanh_pham_moi_thang": 2
 }

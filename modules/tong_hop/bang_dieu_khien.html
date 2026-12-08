@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lưu lượng các khu · Mô phỏng kho Dược Long Châu</title>
+<style>
+  :root {
+    --bg: #0b1220; --panel: #111a2e; --panel2: #16223b; --line: #23314f; --text: #e6edf7; --muted: #8fa3c2;
+    --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(1200px 600px at 10% -10%, #17305e 0%, var(--bg) 55%) fixed; color: var(--text);
+         font: 14px/1.4 "Segoe UI", Roboto, Arial, sans-serif; }
+  header { display: flex; align-items: center; gap: 24px; padding: 18px 28px 14px; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; flex-direction: column; }
+  .brand b { font-size: 20px; letter-spacing: .3px; }
+  .brand span { color: var(--muted); font-size: 13px; }
+  .clock { margin-left: auto; text-align: right; }
+  .clock .t { font: 600 30px/1 "Consolas", "Cascadia Mono", monospace; letter-spacing: 1px; }
+  .clock .s { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .shiftbar { height: 6px; background: var(--panel2); border-radius: 4px; overflow: hidden; margin-top: 8px; width: 260px; margin-left: auto; }
+  .shiftbar i { display: block; height: 100%; background: linear-gradient(90deg, #38bdf8, #a78bfa); width: 0; transition: width .8s; }
+  main { padding: 18px 28px 28px; display: grid; gap: 18px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .card { background: linear-gradient(180deg, var(--panel) 0%, #0f182a 100%); border: 1px solid var(--line); border-radius: 14px;
+          padding: 14px 16px 12px; position: relative; overflow: hidden; }
+  .card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); }
+  .card h3 { margin: 0; font-size: 15px; }
+  .card .grp { color: var(--muted); font-size: 11px; letter-spacing: 1px; }
+  .metric { margin-top: 10px; }
+  .metric .row { display: flex; align-items: baseline; gap: 8px; }
+  .metric .lab { color: var(--muted); font-size: 12.5px; }
+  .metric .val { margin-left: auto; font: 600 20px/1 "Consolas", monospace; }
+  .metric .plan { color: var(--muted); font: 13px "Consolas", monospace; }
+  .bar { position: relative; height: 8px; background: var(--panel2); border-radius: 5px; margin-top: 6px; overflow: visible; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--c); width: 0; transition: width .8s; }
+  .bar b { position: absolute; top: -3px; width: 2px; height: 14px; background: #fff9; border-radius: 1px; transition: left .8s; }
+  .metric .sub { display: flex; gap: 10px; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+  .badge { margin-left: auto; padding: 1px 8px; border-radius: 10px; font-weight: 600; font-size: 11px; }
+  .b-ok { background: #064e3b; color: var(--ok); } .b-warn { background: #4a3a06; color: var(--warn); } .b-bad { background: #4c1515; color: var(--bad); }
+  .two { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; }
+  @media (max-width: 1100px) { .two { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; }
+  .panel h2 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px 6px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  th:first-child, td:first-child { text-align: left; }
+  td .mini { height: 4px; background: var(--panel2); border-radius: 3px; margin-top: 4px; }
+  td .mini i { display: block; height: 100%; border-radius: 3px; background: var(--c, var(--accent)); }
+  td .num { font-family: "Consolas", monospace; font-size: 14px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--c); margin-right: 5px; vertical-align: -1px; }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .wait { color: var(--muted); padding: 40px; text-align: center; font-size: 16px; }
+  footer { color: var(--muted); font-size: 12px; padding: 0 28px 18px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>LƯU LƯỢNG CÁC KHU VỰC</b><span>Mô phỏng 3D kho Dược Long Châu · ETEK</span></div>
+  <div class="clock">
+    <div class="t" id="clock">--:--:--</div>
+    <div class="s" id="clocksub">đang chờ mô phỏng…</div>
+    <div class="shiftbar"><i id="shiftbar"></i></div>
+  </div>
+</header>
+<main id="main"><div class="wait">Đang chờ số liệu từ mô phỏng…</div></main>
+<footer>Số đã làm trong ca hiện tại / kế hoạch cả ca. Vạch trắng trên thanh: mức lẽ ra phải đạt theo thời gian đã trôi của ca (đánh giá tiến độ từ giờ thứ 2). Cập nhật mỗi giây.</footer>
+<script>
+const fmt = n => Math.round(n).toLocaleString('vi-VN');
+const hms = s => { s = Math.max(0, Math.floor(s)); return [s / 3600 | 0, (s % 3600) / 60 | 0, s % 60].map(x => String(x).padStart(2, '0')).join(':'); };
+function pace(done, plan, share) {
+  if (!plan || share < 0.125) return ['', ''];      // the first hour is the start-up of the shift: no verdict
+  const r = done / (plan * share);
+  if (r >= 0.95) return ['b-ok', 'Đúng tiến độ'];
+  if (r >= 0.8) return ['b-warn', 'Hơi chậm'];
+  return ['b-bad', 'Chậm'];
+}
+function cards(d, share) {
+  return '<div class="cards">' + d.khu.map(k => {
+    const ms = k.chi_so.map(m => {
+      const pct = m.ke_hoach ? Math.min(100, 100 * m.da_lam / m.ke_hoach) : 0;
+      const [cls, txt] = pace(m.da_lam, m.ke_hoach, share);
+      return `<div class="metric"><div class="row"><span class="lab">${m.ten}</span>
+        <span class="val">${fmt(m.da_lam)}</span><span class="plan">/ ${fmt(m.ke_hoach)}</span></div>
+        <div class="bar"><i style="width:${pct}%"></i><b style="left:calc(${Math.min(100, share * 100)}% - 1px)"></b></div>
+        <div class="sub"><span>${fmt(m.moi_gio)} ${m.don_vi}/giờ</span><span>${pct.toFixed(0)}% kế hoạch</span>
+        ${txt ? `<span class="badge ${cls}">${txt}</span>` : ''}</div></div>`;
+    }).join('');
+    return `<div class="card" style="--c:${k.mau}"><div class="grp">${k.nhom}</div><h3>${k.ten}</h3>${ms}</div>`;
+  }).join('') + '</div>';
+}
+function floors(d) {
+  const p = d.ke_hoach_tang;
+  const cols = [['thung_toi', 'Thùng tới tầng', '#fbbf24'], ['u1', 'Unpack sau sorting', '#34d399'], ['keo', 'Pallet tới U2', '#2dd4bf'],
+                ['u2', 'Unpack sau xuất kho', '#2dd4bf'], ['p_thung', 'Thùng đóng gói', '#fb923c'], ['p_hop', 'Hộp đã soạn', '#fb923c']];
+  const head = '<tr><th>Tầng</th>' + cols.map(c => `<th>${c[1]}<br><small>kế hoạch ${fmt(p[c[0]])}</small></th>`).join('') + '<th>Picking so<br><small>kế hoạch theo giờ</small></th></tr>';
+  const rows = d.tang.map(t => '<tr><td><b>Tầng ' + t.tang + '</b></td>' + cols.map(c => {
+    const pct = p[c[0]] ? Math.min(100, 100 * t[c[0]] / p[c[0]]) : 0;
+    return `<td style="--c:${c[2]}"><span class="num">${fmt(t[c[0]])}</span><div class="mini"><i style="width:${pct}%"></i></div></td>`;
+  }).join('') + `<td><span class="num">${t.p_pct.toFixed(0)}%</span></td></tr>`).join('');
+  return `<div class="panel"><h2>Theo tầng <small>khu 4 tầng</small></h2><table>${head}${rows}</table></div>`;
+}
+function chart(d) {
+  const W = 560, H = 250, L = 38, R = 10, T = 12, B = 28;
+  const series = [['nhap', 'Nhập kho', '#a78bfa'], ['xuat', 'Xuất kho', '#f472b6'], ['thungle', 'Thùng lẻ tới 4 tầng', '#fbbf24'],
+                  ['u1', 'Unpack sau sorting', '#34d399'], ['u2', 'Unpack sau xuất kho', '#2dd4bf'], ['p_thung', 'Đóng gói', '#fb923c']];
+  const minutes = d.do_dai_ca_s / 60, h = d.lich_su, kp = d.ke_hoach_lich_su;
+  const x = m => L + (W - L - R) * m / minutes, y = v => T + (H - T - B) * (1 - Math.min(v, 120) / 120);
+  let g = '';
+  for (let v = 0; v <= 120; v += 20) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#23314f"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}%</text>`;
+  for (let hr = 0; hr <= minutes / 60; hr++) g += `<text x="${x(hr * 60)}" y="${H - 8}" text-anchor="middle">${hr}h</text>`;
+  g += `<line x1="${x(0)}" y1="${y(0)}" x2="${x(minutes)}" y2="${y(100)}" stroke="#ffffff55" stroke-dasharray="5 5"/>`;
+  for (const [k, , c] of series) {
+    if (!kp[k] || !h.length) continue;
+    const pts = h.map(p => `${x(p.phut).toFixed(1)},${y(100 * (p[k] || 0) / kp[k]).toFixed(1)}`).join(' ');
+    g += `<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="2.2" stroke-linejoin="round"/>`;
+  }
+  const leg = series.map(s => `<span style="--c:${s[2]}">${s[1]}</span>`).join('') + '<span style="--c:#ffffff55">Kế hoạch đều theo giờ</span>';
+  return `<div class="panel"><h2>Lũy kế trong ca <small>% kế hoạch cả ca</small></h2><svg viewBox="0 0 ${W} ${H}" width="100%">${g}</svg><div class="legend">${leg}</div></div>`;
+}
+async function tick() {
+  try {
+    const d = await (await fetch('/du_lieu', {cache: 'no-store'})).json();
+    if (!d.khu) { if (d.loi) document.getElementById('clocksub').textContent = 'Lỗi số liệu: ' + d.loi; return; }
+    const share = d.thoi_gian_s / d.do_dai_ca_s;
+    document.getElementById('clock').textContent = hms(d.thoi_gian_s);
+    document.getElementById('clocksub').textContent = `Ca ${d.ca} · ${hms(d.thoi_gian_s)} / ${hms(d.do_dai_ca_s)} · tua x${d.tua} · cập nhật ${d.cap_nhat}`;
+    document.getElementById('shiftbar').style.width = (100 * share).toFixed(1) + '%';
+    document.getElementById('main').innerHTML = cards(d, share) + `<div class="two">${floors(d)}${chart(d)}</div>`;
+  } catch (e) {
+    document.getElementById('clocksub').textContent = 'Mất kết nối với mô phỏng (đã dừng?)';
+  }
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

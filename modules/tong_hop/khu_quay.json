@@ -1,0 +1,220 @@
+{
+ "_ghi_chu": "Góc máy và thời điểm (giây mô phỏng) của từng video khu (quay_khu.py). p0/t0 -> p1/t1: vị trí camera / điểm nhìn đầu -> cuối (camera trôi chậm). 'theo': bám AGV thành phẩm. Thời điểm chọn từ lần chạy thử tools/quay/do_tham.py (PYTHONHASHSEED=0, cấu hình File 31).",
+ "k1_dock": {
+  "ten": "Dock: dỡ thùng từ container xuống pallet (dock 9)",
+  "bat_dau": 1748,
+  "giay": 45,
+  "p0": [
+   -6.6,
+   -4.6,
+   3.9
+  ],
+  "t0": [
+   -11.5,
+   -11.6,
+   1.0
+  ],
+  "p1": [
+   -8.4,
+   -4.9,
+   3.7
+  ],
+  "t1": [
+   -11.7,
+   -11.6,
+   1.0
+  ]
+ },
+ "k2_pallet_le": {
+  "ten": "Công nhân bóc pallet lẻ, đặt thùng lên băng tải xoắn",
+  "bat_dau": 1162,
+  "giay": 45,
+  "p0": [
+   -3.0,
+   -7.6,
+   4.0
+  ],
+  "t0": [
+   -8.2,
+   -0.6,
+   1.7
+  ],
+  "p1": [
+   -4.4,
+   -8.0,
+   3.9
+  ],
+  "t1": [
+   -8.4,
+   -0.3,
+   1.8
+  ]
+ },
+ "k3_forklift": {
+  "ten": "Xe nâng lấy pallet ở buffer nhập kho, đưa vào băng tải kho tự động",
+  "bat_dau": 618,
+  "giay": 47,
+  "p0": [
+   9.5,
+   -21.5,
+   10.5
+  ],
+  "t0": [
+   8.5,
+   -2.5,
+   0.5
+  ],
+  "p1": [
+   7.5,
+   -21.0,
+   10.0
+  ],
+  "t1": [
+   8.2,
+   -2.5,
+   0.5
+  ]
+ },
+ "k4_u1": {
+  "ten": "Tầng 4: unpack box sau sorting, AGV đổi rack đầy/rỗng và đổi trolley carton (nhánh 0-1)",
+  "bat_dau": 12505,
+  "giay": 72,
+  "buoc": 2,
+  "p0": [
+   -36.0,
+   -0.5,
+   21.5
+  ],
+  "t0": [
+   -28.8,
+   11.5,
+   14.1
+  ],
+  "p1": [
+   -33.5,
+   -1.8,
+   20.9
+  ],
+  "t1": [
+   -28.2,
+   11.8,
+   14.1
+  ]
+ },
+ "k5_u2": {
+  "ten": "Tầng 4: xuất kho, AGV forklift đưa pallet ra buffer, unpack sau xuất kho, AGV đổi rack và trolley",
+  "bat_dau": 6470,
+  "giay": 44,
+  "buoc": 2,
+  "p0": [
+   -17.5,
+   21.5,
+   21.5
+  ],
+  "t0": [
+   -4.0,
+   33.5,
+   14.3
+  ],
+  "p1": [
+   -17.0,
+   25.5,
+   21.0
+  ],
+  "t1": [
+   -4.0,
+   34.5,
+   14.3
+  ]
+ },
+ "k6_p1": {
+  "ten": "Tầng 4: AGV đưa rack từ khu lưu trữ ra trạm pick và trả về, cấp/thu trolley carton",
+  "bat_dau": 5383,
+  "giay": 45,
+  "buoc": 2,
+  "p0": [
+   -29.0,
+   27.0,
+   22.5
+  ],
+  "t0": [
+   -41.5,
+   41.5,
+   14.0
+  ],
+  "p1": [
+   -30.5,
+   25.0,
+   22.0
+  ],
+  "t1": [
+   -42.0,
+   40.0,
+   14.0
+  ]
+ },
+ "k7_thanh_pham": {
+  "ten": "AGV chở trolley thành phẩm từ trạm pick vào thang, xuống tầng 1, tới khu thả outbound",
+  "bat_dau": 1300,
+  "giay": 0,
+  "buoc": 2,
+  "theo": "thanh_pham",
+  "tang": 4,
+  "su_kien": "FINISHED_TROLLEY_PICKED_UP",
+  "toi_da_giay": 70,
+  "canh_thang": [
+   0.0,
+   -6.5
+  ]
+ },
+ "k3a": {
+  "ten": "Xe nâng lấy pallet ở buffer nhập kho, đưa vào băng tải kho tự động (góc a)",
+  "bat_dau": 618,
+  "giay": 47,
+  "p0": [
+   7.0,
+   -27.5,
+   14.0
+  ],
+  "t0": [
+   7.0,
+   -1.5,
+   0.5
+  ],
+  "p1": [
+   5.5,
+   -27.0,
+   13.5
+  ],
+  "t1": [
+   6.5,
+   -1.5,
+   0.5
+  ]
+ },
+ "k3b": {
+  "ten": "Xe nâng lấy pallet ở buffer nhập kho, đưa vào băng tải kho tự động (góc b)",
+  "bat_dau": 618,
+  "giay": 47,
+  "p0": [
+   -10.0,
+   -8.0,
+   4.1
+  ],
+  "t0": [
+   9.0,
+   -0.5,
+   0.6
+  ],
+  "p1": [
+   -10.5,
+   -6.5,
+   4.0
+  ],
+  "t1": [
+   9.0,
+   0.0,
+   0.6
+  ]
+ }
+}
